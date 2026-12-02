@@ -7,6 +7,9 @@ A Desmos-style graphing calculator built from scratch. It runs in the browser, w
 
 ## Features
 
+**New in v2:** limits (including at ∞ and one-sided), infinite sums and products, improper integrals; exact / fraction / decimal answers (π²/6, √π, ½…); a CAS that simplifies, expands, factors, differentiates and finds indefinite integrals and shows the formula next to the expression; nth derivatives in every notation (f′, f″, f⁽ⁿ⁾(x), dⁿ/dxⁿ) usable inside sums, e.g. Taylor series; complex numbers and complex mode with domain colouring, phase, modulus, real/imaginary and grid-map views of f(z); linear algebra (matrices, det, inverse, transpose, rref, eigenvalues, dot/cross products, vectors, and `transform(A)` to visualise a matrix); a full 3D grapher (surfaces, implicit surfaces, space curves, parametric surfaces, spherical ρ=f(θ,φ) and cylindrical r=f(θ,z) / z=f(r,θ), vectors, planes); polar grid; edit-list mode, Desmos-style settings, style menu and keypad.
+
+
 - **Typeset math input** (MathQuill): `/` makes fractions, `^` exponents, `sqrt` → √, `pi` → π, `int` → ∫, `sum` → Σ. Select text and type `(` or `)` to wrap it in brackets.
 - **Graph types:** `y=f(x)`, `x=f(y)`, implicit curves, inequalities (shaded, dashed when strict), polar `r=f(θ)`, parametric `(x(t), y(t))`, points, polygons.
 - **Calculus:** `d/dx` (symbolic), `f'(x)`, `f''(x)`, definite integrals (including ∞ bounds), Σ sums and Π products.

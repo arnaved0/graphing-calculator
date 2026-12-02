@@ -4,16 +4,20 @@
 'use strict';
 
 class PErr extends Error {}
-class Pt { constructor(x, y) { this.x = x; this.y = y; } }
+class Pt { constructor(x, y, z) { this.x = x; this.y = y; if (z !== undefined) this.z = z; } }
+class Cx { constructor(re, im) { this.re = re; this.im = im; } }
+class Mat { constructor(rows) { this.rows = rows; this.r = rows.length; this.c = rows[0] ? rows[0].length : 0; } }
+class Vec { constructor(from, to) { this.from = from; this.to = to; } }
+class Xform { constructor(m) { this.m = m; } }
 class Poly { constructor(pts) { this.pts = pts; } }
 class Dist { constructor(kind, p) { this.kind = kind; this.p = p; } }
 const isArr = Array.isArray;
 
-const E = { ANG: 1 };
+const E = { ANG: 1, complex: true, mode: '2d', cas: null };
 const G = Object.create(null);      // global variable values
 const UF = Object.create(null);     // compiled user functions (incl. derivatives f', f'')
 let DEFS = Object.create(null);     // user function definitions {params, body, dcache}
-const S = { x: 0, y: 0, t: 0, theta: 0, r: 0 };
+const S = { x: 0, y: 0, z: 0, t: 0, theta: 0, r: 0, u: 0, v: 0, rho: 0, phi: 0 };
 const RESERVED = new Set(['x', 'y', 't', 'theta', 'r']);
 const CONSTS = new Set(['pi', 'e', 'tau', 'infty']);
 const GREEK = ['alpha','beta','gamma','delta','epsilon','varepsilon','zeta','eta','theta','vartheta','iota','kappa','lambda','mu','nu','xi','pi','rho','sigma','tau','upsilon','phi','varphi','chi','psi','omega','Gamma','Delta','Theta','Lambda','Xi','Pi','Sigma','Upsilon','Phi','Psi','Omega'];
@@ -86,12 +90,130 @@ function bcN(f, args) {
   return r;
 }
 const num = v => typeof v === 'number';
-const ADD = (a, b) => num(a) && num(b) ? a + b : (a instanceof Pt && b instanceof Pt) ? new Pt(a.x + b.x, a.y + b.y) : NaN;
-const SUB = (a, b) => num(a) && num(b) ? a - b : (a instanceof Pt && b instanceof Pt) ? new Pt(a.x - b.x, a.y - b.y) : NaN;
-const MUL = (a, b) => num(a) && num(b) ? a * b : (num(a) && b instanceof Pt) ? new Pt(a * b.x, a * b.y) : (a instanceof Pt && num(b)) ? new Pt(a.x * b, a.y * b) : NaN;
-const DIV = (a, b) => num(a) && num(b) ? a / b : (a instanceof Pt && num(b)) ? new Pt(a.x / b, a.y / b) : NaN;
-const POW = (a, b) => num(a) && num(b) ? pw(a, b) : NaN;
-const NEG = a => num(a) ? -a : a instanceof Pt ? new Pt(-a.x, -a.y) : NaN;
+const isC = v => v instanceof Cx;
+const sc = v => num(v) || isC(v);                       // scalar (real or complex)
+const C = (re, im) => (im === 0 || Math.abs(im) <= 1e-14 * Math.max(1, Math.abs(re))) ? re : new Cx(re, im);
+const toC = v => isC(v) ? v : new Cx(v, 0);
+const cadd = (a, b) => { a = toC(a); b = toC(b); return C(a.re + b.re, a.im + b.im); };
+const csub = (a, b) => { a = toC(a); b = toC(b); return C(a.re - b.re, a.im - b.im); };
+const cmul = (a, b) => { a = toC(a); b = toC(b); return C(a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re); };
+const cdiv = (a, b) => { a = toC(a); b = toC(b); const d = b.re * b.re + b.im * b.im; return C((a.re * b.re + a.im * b.im) / d, (a.im * b.re - a.re * b.im) / d); };
+const cabs = a => isC(a) ? Math.hypot(a.re, a.im) : Math.abs(a);
+const carg = a => isC(a) ? Math.atan2(a.im, a.re) : (a < 0 ? Math.PI : 0);
+const cexp = a => { a = toC(a); const m = Math.exp(a.re); return C(m * Math.cos(a.im), m * Math.sin(a.im)); };
+const cln = a => { if (num(a) && a > 0) return Math.log(a); return C(Math.log(cabs(a)), carg(a)); };
+const cpow = (a, b) => {
+  if (num(a) && num(b)) { const r = pw(a, b); if (!Number.isNaN(r) || !E.complex) return r; }
+  if ((num(a) && a === 0) || (isC(a) && a.re === 0 && a.im === 0)) return (num(b) ? b : b.re) > 0 ? 0 : NaN;
+  if (num(b) && Number.isInteger(b) && Math.abs(b) <= 64) { let r = 1, base = b < 0 ? cdiv(1, a) : a; for (let k = 0; k < Math.abs(b); k++) r = cmul(r, base); return r; }
+  return cexp(cmul(b, cln(a)));
+};
+const csqrt = a => { if (num(a)) return a >= 0 ? Math.sqrt(a) : (E.complex ? C(0, Math.sqrt(-a)) : NaN); const m = cabs(a); return C(Math.sqrt((m + a.re) / 2), Math.sign(a.im || 1) * Math.sqrt((m - a.re) / 2)); };
+const csin = a => { a = toC(a); return C(Math.sin(a.re) * Math.cosh(a.im), Math.cos(a.re) * Math.sinh(a.im)); };
+const ccos = a => { a = toC(a); return C(Math.cos(a.re) * Math.cosh(a.im), -Math.sin(a.re) * Math.sinh(a.im)); };
+const I = new Cx(0, 1);
+// complex versions of scalar functions (used when the argument is complex, or a real argument falls outside the real domain)
+const CF = {
+  sqrt: csqrt, exp: cexp, ln: cln, log: a => cdiv(cln(a), Math.LN10), abs: cabs,
+  sin: a => csin(cmul(a, E.ANG)), cos: a => ccos(cmul(a, E.ANG)), tan: a => cdiv(csin(cmul(a, E.ANG)), ccos(cmul(a, E.ANG))),
+  sinh: a => cmul(-1, cmul(I, csin(cmul(I, a)))), cosh: a => ccos(cmul(I, a)), tanh: a => cdiv(cmul(-1, cmul(I, csin(cmul(I, a)))), ccos(cmul(I, a))),
+  arcsin: a => cdiv(cmul(cmul(-1, I), cln(cadd(cmul(I, a), csqrt(csub(1, cmul(a, a)))))), E.ANG),
+  arccos: a => cdiv(csub(Math.PI / 2, cmul(cmul(-1, I), cln(cadd(cmul(I, a), csqrt(csub(1, cmul(a, a))))))), E.ANG),
+  arctan: a => cdiv(cmul(new Cx(0, 0.5), csub(cln(csub(1, cmul(I, a))), cln(cadd(1, cmul(I, a))))), E.ANG),
+  arccosh: a => cln(cadd(a, cmul(csqrt(cadd(a, 1)), csqrt(csub(a, 1))))), arctanh: a => cmul(0.5, csub(cln(cadd(1, a)), cln(csub(1, a)))),
+  arcsinh: a => cln(cadd(a, csqrt(cadd(cmul(a, a), 1)))),
+  cbrt: a => cpow(a, 1 / 3), nthroot: (a, n) => cpow(a, cdiv(1, n)), logbase: (a, b) => cdiv(cln(a), cln(b)),
+  sec: a => cdiv(1, ccos(cmul(a, E.ANG))), csc: a => cdiv(1, csin(cmul(a, E.ANG))), cot: a => cdiv(ccos(cmul(a, E.ANG)), csin(cmul(a, E.ANG))),
+  real: a => isC(a) ? a.re : a, imag: a => isC(a) ? a.im : 0, conj: a => isC(a) ? C(a.re, -a.im) : a, arg: carg, sign: a => isC(a) ? cdiv(a, cabs(a)) : Math.sign(a),
+};
+CF.sgn = CF.sign; CF.arsinh = CF.arcsinh; CF.arcosh = CF.arccosh; CF.artanh = CF.arctanh;
+// matrices
+const isM = v => v instanceof Mat;
+const mmap = (A, f) => new Mat(A.rows.map(r => r.map(f)));
+function mmul(A, B) {
+  if (A.c !== B.r) return NaN;
+  const out = [];
+  for (let i = 0; i < A.r; i++) { const row = []; for (let j = 0; j < B.c; j++) { let s = 0; for (let k = 0; k < A.c; k++) s = cadd(s, cmul(A.rows[i][k], B.rows[k][j])); row.push(s); } out.push(row); }
+  return new Mat(out);
+}
+const ptArr = p => p.z !== undefined ? [p.x, p.y, p.z] : [p.x, p.y];
+const arrPt = a => a.length === 3 ? new Pt(a[0], a[1], a[2]) : new Pt(a[0], a[1]);
+function matVec(A, v) { // v: Pt or list
+  const arr = v instanceof Pt ? ptArr(v) : v; if (arr.length !== A.c) return NaN;
+  const out = A.rows.map(r => r.reduce((s, x, k) => cadd(s, cmul(x, arr[k])), 0));
+  return v instanceof Pt ? arrPt(out) : out;
+}
+const ptop = (f, a, b) => b.z !== undefined || a.z !== undefined ? new Pt(f(a.x, b.x), f(a.y, b.y), f(a.z || 0, b.z || 0)) : new Pt(f(a.x, b.x), f(a.y, b.y));
+const ADD = (a, b) => num(a) && num(b) ? a + b : (sc(a) && sc(b)) ? cadd(a, b) : (a instanceof Pt && b instanceof Pt) ? ptop((x, y) => x + y, a, b) : (isM(a) && isM(b) && a.r === b.r && a.c === b.c) ? new Mat(a.rows.map((r, i) => r.map((x, j) => cadd(x, b.rows[i][j])))) : NaN;
+const SUB = (a, b) => num(a) && num(b) ? a - b : (sc(a) && sc(b)) ? csub(a, b) : (a instanceof Pt && b instanceof Pt) ? ptop((x, y) => x - y, a, b) : (isM(a) && isM(b) && a.r === b.r && a.c === b.c) ? new Mat(a.rows.map((r, i) => r.map((x, j) => csub(x, b.rows[i][j])))) : NaN;
+const MUL = (a, b) => {
+  if (num(a) && num(b)) return a * b;
+  if (sc(a) && sc(b)) return cmul(a, b);
+  if (num(a) && b instanceof Pt) return ptop((x, y) => a * y, b, b);
+  if (a instanceof Pt && num(b)) return ptop((x) => x * b, a, a);
+  if (isM(a) && isM(b)) return mmul(a, b);
+  if (isM(a) && sc(b)) return mmap(a, x => cmul(x, b));
+  if (sc(a) && isM(b)) return mmap(b, x => cmul(a, x));
+  if (isM(a) && b instanceof Pt) return matVec(a, b);
+  if (a instanceof Pt && b instanceof Pt) return NaN;
+  return NaN;
+};
+const DIV = (a, b) => num(a) && num(b) ? a / b : (sc(a) && sc(b)) ? cdiv(a, b) : (a instanceof Pt && num(b)) ? ptop(x => x / b, a, a) : (isM(a) && sc(b)) ? mmap(a, x => cdiv(x, b)) : NaN;
+const POW = (a, b) => {
+  if (num(a) && num(b)) { const r = pw(a, b); return (Number.isNaN(r) && E.complex && isFinite(a) && isFinite(b)) ? cpow(a, b) : r; }
+  if (sc(a) && sc(b)) return cpow(a, b);
+  if (isM(a) && num(b) && Number.isInteger(b)) { if (a.r !== a.c) return NaN; let base = b < 0 ? minv(a) : a, r = identity(a.r); if (!isM(base)) return NaN; for (let k = 0; k < Math.abs(b); k++) r = mmul(r, base); return r; }
+  return NaN;
+};
+const NEG = a => num(a) ? -a : isC(a) ? C(-a.re, -a.im) : a instanceof Pt ? ptop(x => -x, a, a) : isM(a) ? mmap(a, x => cmul(-1, x)) : NaN;
+const identity = n => new Mat([...Array(n)].map((_, i) => [...Array(n)].map((_, j) => i === j ? 1 : 0)));
+function rref(A) {
+  const M = A.rows.map(r => r.map(v => num(v) ? v : NaN)), R = A.r, Cc = A.c; let lead = 0;
+  for (let r = 0; r < R && lead < Cc; r++) {
+    let i = r; while (Math.abs(M[i][lead]) < 1e-12) { i++; if (i === R) { i = r; lead++; if (lead === Cc) return new Mat(M.map(row => row.map(v => Math.abs(v) < 1e-12 ? 0 : v))); } }
+    [M[i], M[r]] = [M[r], M[i]]; const lv = M[r][lead]; M[r] = M[r].map(v => v / lv);
+    for (let k = 0; k < R; k++) if (k !== r) { const f = M[k][lead]; M[k] = M[k].map((v, j) => v - f * M[r][j]); }
+    lead++;
+  }
+  return new Mat(M.map(row => row.map(v => Math.abs(v) < 1e-12 ? 0 : v)));
+}
+function mdet(A) {
+  if (!isM(A) || A.r !== A.c) return NaN;
+  const n = A.r, M = A.rows.map(r => r.slice()); let d = 1;
+  for (let c = 0; c < n; c++) {
+    let p = c; for (let r = c + 1; r < n; r++) if (cabs(M[r][c]) > cabs(M[p][c])) p = r;
+    if (cabs(M[p][c]) < 1e-14) return 0;
+    if (p !== c) { [M[p], M[c]] = [M[c], M[p]]; d = cmul(d, -1); }
+    d = cmul(d, M[c][c]);
+    for (let r = c + 1; r < n; r++) { const f = cdiv(M[r][c], M[c][c]); for (let k = c; k < n; k++) M[r][k] = csub(M[r][k], cmul(f, M[c][k])); }
+  }
+  return d;
+}
+function minv(A) {
+  if (!isM(A) || A.r !== A.c) return NaN; const n = A.r;
+  const aug = new Mat(A.rows.map((r, i) => [...r, ...identity(n).rows[i]]));
+  if (Math.abs(mdet(A)) < 1e-14) return NaN;
+  const R = rref(aug); return new Mat(R.rows.map(r => r.slice(n)));
+}
+function eigen(A) { // eigenvalues via characteristic polynomial roots (Durand–Kerner)
+  if (!isM(A) || A.r !== A.c) return NaN; const n = A.r;
+  // Faddeev–LeVerrier for characteristic polynomial coefficients
+  let Mk = identity(n), c = [1];
+  for (let k = 1; k <= n; k++) {
+    const AM = mmul(A, Mk); let tr = 0; for (let i = 0; i < n; i++) tr = cadd(tr, AM.rows[i][i]);
+    const ck = cdiv(cmul(-1, tr), k); c.push(ck);
+    Mk = new Mat(AM.rows.map((r, i) => r.map((v, j) => cadd(v, i === j ? ck : 0))));
+  }
+  let roots = [...Array(n)].map((_, k) => cpow(new Cx(0.4, 0.9), k));
+  const P = z => c.reduce((s, ck) => cadd(cmul(s, z), ck), 0);
+  for (let it = 0; it < 500; it++) {
+    let ch = 0;
+    roots = roots.map((z, i) => { let den = 1; roots.forEach((w, j) => { if (j !== i) den = cmul(den, csub(z, w)); }); const nz = csub(z, cdiv(P(z), den)); ch = Math.max(ch, cabs(csub(nz, z))); return nz; });
+    if (ch < 1e-14) break;
+  }
+  return roots.map(z => { const zc = toC(z); return C(Math.abs(zc.re) < 1e-11 ? 0 : +zc.re.toPrecision(13), Math.abs(zc.im) < 1e-9 ? 0 : +zc.im.toPrecision(13)); }).sort((a, b) => (num(b) ? b : b.re) - (num(a) ? a : a.re));
+}
+const vecArr = v => v instanceof Pt ? ptArr(v) : isArr(v) ? v : isM(v) && (v.c === 1 || v.r === 1) ? v.rows.flat() : null;
 function cmpOp(op, a, b) {
   if (!num(a) || !num(b)) return false;
   switch (op) { case '<': return a < b; case '>': return a > b; case '<=': return a <= b; case '>=': return a >= b; default: return Math.abs(a - b) <= 1e-12 * Math.max(1, Math.abs(a)); }
@@ -207,6 +329,23 @@ def('tdist', [1, 1], 'l', v => new Dist('t', [v]));
 def('uniformdist', [0, 2], 'l', (a = 0, b = 1) => new Dist('uniform', [a, b]));
 def('binomialdist', [1, 2], 'l', (n, p = 0.5) => new Dist('binomial', [n, p]));
 def('poissondist', [1, 1], 'l', l => new Dist('poisson', [l]));
+def('real', [1, 1], 's', a => a); def('imag', [1, 1], 's', () => 0); def('conj', [1, 1], 's', a => a); def('arg', [1, 1], 's', a => a < 0 ? Math.PI : a === 0 ? 0 : 0);
+def('det', [1, 1], 'l', A => mdet(A)); def('inv inverse', [1, 1], 'l', A => isM(A) ? minv(A) : sc(A) ? cdiv(1, A) : NaN);
+def('transpose', [1, 1], 'l', A => isM(A) ? new Mat(A.rows[0].map((_, j) => A.rows.map(r => r[j]))) : NaN);
+def('rref', [1, 1], 'l', A => isM(A) ? rref(A) : NaN);
+def('trace', [1, 1], 'l', A => { if (!isM(A) || A.r !== A.c) return NaN; let t = 0; for (let i = 0; i < A.r; i++) t = cadd(t, A.rows[i][i]); return t; });
+def('rank', [1, 1], 'l', A => isM(A) ? rref(A).rows.filter(r => r.some(v => Math.abs(v) > 1e-10)).length : NaN);
+def('eigenvalues eig', [1, 1], 'l', eigen);
+def('identity', [1, 1], 'l', n => num(n) && n >= 1 && n <= 20 ? identity(Math.round(n)) : NaN);
+def('dot', [2, 2], 'l', (a, b) => { const u = vecArr(a), v = vecArr(b); if (!u || !v || u.length !== v.length) return NaN; return u.reduce((s, x, i) => cadd(s, cmul(x, v[i])), 0); });
+def('cross', [2, 2], 'l', (a, b) => { const u = vecArr(a), v = vecArr(b); if (!u || !v) return NaN; const [a1, a2, a3 = 0] = u, [b1, b2, b3 = 0] = v; return new Pt(a2 * b3 - a3 * b2, a3 * b1 - a1 * b3, a1 * b2 - a2 * b1); });
+def('norm magnitude', [1, 1], 'l', a => { const u = vecArr(a); if (u) return Math.sqrt(u.reduce((s, x) => s + cabs(x) ** 2, 0)); if (isM(a)) return Math.sqrt(a.rows.flat().reduce((s, x) => s + cabs(x) ** 2, 0)); return cabs(a); });
+def('unit normalize', [1, 1], 'l', a => { const u = vecArr(a); if (!u) return NaN; const m = Math.hypot(...u); return arrPt(u.map(x => x / m)); });
+def('proj', [2, 2], 'l', (a, b) => { const u = vecArr(a), v = vecArr(b); if (!u || !v) return NaN; const k = u.reduce((s, x, i) => s + x * v[i], 0) / v.reduce((s, x) => s + x * x, 0); return arrPt(v.map(x => x * k)); });
+def('angle', [2, 2], 'l', (a, b) => { const u = vecArr(a), v = vecArr(b); if (!u || !v) return NaN; const d = u.reduce((s, x, i) => s + x * v[i], 0); return Math.acos(Math.max(-1, Math.min(1, d / (Math.hypot(...u) * Math.hypot(...v))))) / E.ANG; });
+def('vector', [1, 2], 'l', (a, b) => { if (b === undefined) { b = a; a = a instanceof Pt && a.z !== undefined ? new Pt(0, 0, 0) : new Pt(0, 0); } return bc2((p, q) => (p instanceof Pt && q instanceof Pt) ? new Vec(p, q) : NaN, a, b); });
+def('transform', [1, 1], 'l', A => isM(A) && A.r === A.c && (A.r === 2 || A.r === 3) ? new Xform(A) : NaN);
+def('simplify expand factor', [1, 1], 'l', a => a);
 const INVERSE = { sin: 'arcsin', cos: 'arccos', tan: 'arctan', sec: 'arcsec', csc: 'arccsc', cot: 'arccot', sinh: 'arcsinh', cosh: 'arccosh', tanh: 'arctanh', sech: 'arcsech', csch: 'arccsch', coth: 'arccoth' };
 const FN_NAMES = Object.keys(FN).filter(n => n !== 'logbase' && n !== 'factorial' && n !== 'gamma');
 E.FN_NAMES = FN_NAMES;
@@ -240,6 +379,14 @@ function lex(src) {
   }
   function limits() { const o = {}; for (let k = 0; k < 2; k++) { ws(); if (s[i] === '_') { i++; o.lo = readArg(); } else if (s[i] === '^') { i++; o.hi = readArg(); } } return o; }
   const push = (...a) => T.push(...a);
+  function pushLim() {
+    ws(); if (s[i] !== '_') throw new PErr('Limits look like lim_{x→a} f(x)');
+    i++; let sub = readArg(), side = 0;
+    const m = /\^\s*(?:\{\s*([+-])\s*\}|([+-]))\s*$/.exec(sub); if (m) { side = (m[1] || m[2]) === '+' ? 1 : -1; sub = sub.slice(0, m.index); }
+    const tk = lex(sub), k = tk.findIndex(t => t.type === 'op' && t.v === '->');
+    if (k !== 1 || tk[0].type !== 'id') throw new PErr('Limits look like lim_{x→a} f(x)');
+    push({ type: 'lim', v: tk[0].v, to: tk.slice(2), side });
+  }
   const op = v => ({ type: 'op', v });
   while (i < s.length) {
     const c = s[i];
@@ -260,6 +407,8 @@ function lex(src) {
           const a = readArg(), b = readArg();
           const m = /^d\s*(\\theta|[a-zA-Z])$/.exec(b.trim());
           if (a.trim() === 'd' && m) { push({ type: 'ddx', v: m[1] === '\\theta' ? 'theta' : m[1] }); break; }
+          const mA = /^d\s*\^\s*(?:\{(.*)\}|(\w))$/.exec(a.trim()), mB = /^d\s*(\\theta|[a-zA-Z])\s*\^\s*(?:\{(.*)\}|(\w))$/.exec(b.trim());
+          if (mA && mB) { push({ type: 'ddx', v: mB[1] === '\\theta' ? 'theta' : mB[1], ord: lex(mA[1] !== undefined ? mA[1] : mA[2]) }); break; }
           push(op('('), op('('), ...lex(a), op(')'), op('/'), op('('), ...lex(b), op(')'), op(')'));
           break;
         }
@@ -295,12 +444,14 @@ function lex(src) {
         case 'operatorname': case 'mathrm': case 'text': case 'textrm': {
           const n = readArg().replace(/\s+/g, '');
           if (name !== 'operatorname' && n === 'd') { push(subPrimes({ type: 'id', v: 'd' })); break; }
+          if (n === 'lim') { pushLim(); break; }
           if (FN[n] || n === 'pdf' || n === 'cdf') { const t = { type: 'fn', v: n }; ws(); if (s[i] === '_' && n === 'log') { i++; t.base = lex(readArg()); } push(t); }
           else if (n.length === 1) push(subPrimes({ type: 'id', v: n }));
           else throw new PErr(`'${n}' is not a function`);
           break;
         }
-        case 'int': { const l = limits(); if (l.lo === undefined || l.hi === undefined) throw new PErr('Integrals need lower and upper bounds'); push({ type: 'int', lo: lex(l.lo), hi: lex(l.hi) }); break; }
+        case 'int': { const l = limits(); const lo = (l.lo || '').trim(), hi = (l.hi || '').trim(); if (!lo && !hi) { push({ type: 'int', lo: null, hi: null }); break; } if (!lo || !hi) throw new PErr('Definite integrals need both bounds (leave both empty for an indefinite integral)'); push({ type: 'int', lo: lex(lo), hi: lex(hi) }); break; }
+        case 'lim': { pushLim(); break; }
         case 'sum': case 'prod': { const l = limits(); if (l.lo === undefined || l.hi === undefined) throw new PErr(`${name === 'sum' ? 'Sums' : 'Products'} need lower and upper bounds`); push({ type: name, lo: lex(l.lo), hi: lex(l.hi) }); break; }
         case 'prime': break;
         default:
@@ -405,7 +556,8 @@ function parseTokens(T, userFns) {
     need();
     const t = next();
     if (t.type === 'num') return { t: 'num', v: t.v, s: t.s };
-    if (t.type === 'ddx') return { t: 'deriv', v: t.v, a: argChain() };
+    if (t.type === 'ddx') { const o = t.ord ? sub(t.ord) : null; return o ? { t: 'deriv', v: t.v, a: argChain(), ord: o } : { t: 'deriv', v: t.v, a: argChain() }; }
+    if (t.type === 'lim') { if (!t.to.length) throw new PErr('Missing the value x approaches'); return { t: 'lim', v: t.v, to: sub(t.to), side: t.side, a: argChain() }; }
     if (t.type === 'int') {
       // body runs until "d<var>" at depth 0
       let d = 0, k = p;
@@ -417,7 +569,7 @@ function parseTokens(T, userFns) {
       if (!(T[k] && T[k].type === 'id' && T[k].v === 'd' && T[k + 1] && T[k + 1].type === 'id')) throw new PErr('Integrals need to end with dx (or dt, …)');
       const body = parseTokens(T.slice(p, k), userFns), v = T[k + 1].v;
       p = k + 2;
-      return { t: 'integral', v, lo: sub(t.lo), hi: sub(t.hi), body };
+      return t.lo === null ? { t: 'integral', v, lo: null, hi: null, body } : { t: 'integral', v, lo: sub(t.lo), hi: sub(t.hi), body };
     }
     if (t.type === 'sum' || t.type === 'prod') {
       const lo = sub(t.lo);
@@ -465,6 +617,14 @@ function parseTokens(T, userFns) {
     }
     // identifier
     if (t.v === 'pdf' || t.v === 'cdf') throw new PErr(`Use ${t.v} as a method, like normaldist().${t.v}(x)`);
+    if (userFns.has(t.v) && isOp('^') && !t.primes) {
+      const save = p; next();
+      if (isOp('(') && T[p + 1] && T[p + 1].type === 'op' && T[p + 1].v === '(') {
+        next(); next(); const o = sum();
+        if (isOp(')') && T[p + 1] && T[p + 1].v === ')' && T[p + 2] && T[p + 2].v === '(') { next(); next(); next(); return { t: 'call', n: t.v, args: args(), primes: 0, ord: o }; }
+      }
+      p = save;
+    }
     if (userFns.has(t.v) && isOp('(')) { next(); return { t: 'call', n: t.v, args: args(), primes: t.primes || 0 }; }
     if (t.primes) throw new PErr(`'${t.v}' isn’t a function, so it can’t have a prime`);
     return { t: 'var', n: t.v };
@@ -475,12 +635,20 @@ function parseTokens(T, userFns) {
   if (p < T.length) { const t = T[p]; throw new PErr(t.type === 'op' ? `Unexpected '${t.v === 'absR' ? '|' : t.v}'` : 'Unexpected input'); }
   return r;
 }
-function parse(latex, userFns = new Set()) { return parseTokens(lex(latex), userFns); }
+function liftLim(n) { // MathQuill puts "lim f(x)" in a numerator when typing lim … / …; move the limit outside the fraction
+  if (!n || typeof n !== 'object') return n;
+  for (const k of ['a', 'b', 'body', 'lo', 'hi', 'to', 'def', 'i']) if (n[k] && typeof n[k] === 'object') n[k] = liftLim(n[k]);
+  if (n.args) n.args = n.args.map(liftLim); if (n.items) n.items = n.items.map(liftLim);
+  if (n.cases) n.cases = n.cases.map(c => ({ c: liftLim(c.c), v: c.v ? liftLim(c.v) : null }));
+  if (n.t === 'bin' && (n.op === '/' || n.op === '*')) { const L = n.a.t === 'group' ? n.a.a : n.a; if ((L.t === 'lim' || L.t === 'sum') && !L.lifted) return { ...L, lifted: true, [L.t === 'lim' ? 'a' : 'body']: { t: 'bin', op: n.op, a: L.t === 'lim' ? L.a : L.body, b: n.b } }; }
+  return n;
+}
+function parse(latex, userFns = new Set()) { return liftLim(parseTokens(lex(latex), userFns)); }
 
 /* ======================= AST utilities ======================= */
 function children(n) {
   const c = [];
-  for (const k of ['a', 'a2', 'b', 'i', 'lo', 'hi', 'body', 'def']) if (n[k] && typeof n[k] === 'object') c.push(n[k]);
+  for (const k of ['a', 'a2', 'b', 'i', 'lo', 'hi', 'body', 'def', 'to', 'ord']) if (n[k] && typeof n[k] === 'object') c.push(n[k]);
   if (n.args) c.push(...n.args); if (n.items) c.push(...n.items);
   if (n.cases) for (const k of n.cases) { c.push(k.c); if (k.v) c.push(k.v); }
   return c;
@@ -489,25 +657,31 @@ function freeVars(n, bound = new Set(), out = { vars: new Set(), calls: new Set(
   if (!n) return out;
   if (n.t === 'var') { if (!bound.has(n.n)) out.vars.add(n.n); return out; }
   if (n.t === 'call') { out.calls.add(n.n); }
-  if (n.t === 'sum' || n.t === 'integral') {
+  if ((n.t === 'sum' || n.t === 'integral') && n.lo !== null) {
     freeVars(n.lo, bound, out); freeVars(n.hi, bound, out);
     const b2 = new Set(bound); b2.add(n.v); freeVars(n.body, b2, out); return out;
   }
+  if (n.t === 'integral') { freeVars(n.body, bound, out); return out; }
+  if (n.t === 'lim') { freeVars(n.to, bound, out); const b2 = new Set(bound); b2.add(n.v); freeVars(n.a, b2, out); return out; }
+  if (n.t === 'bin' && n.op === '^' && isT(n.b)) { freeVars(n.a, bound, out); return out; }
+  if (n.t === 'call' && n.ord) freeVars(n.ord, bound, out);
   if (n.t === 'deriv') { if (!bound.has(n.v)) out.vars.add(n.v); }
   for (const c of children(n)) freeVars(c, bound, out);
   return out;
 }
+const isT = b => (b.t === 'var' && b.n === 'T') || (b.t === 'group' && b.a.t === 'var' && b.a.n === 'T');
 function hasVar(n, v) { return freeVars(n).vars.has(v) || [...freeVars(n).calls].some(c => DEFS[c] && freeVars(DEFS[c].body, new Set(DEFS[c].params)).vars.has(v)); }
 function clone(n) { return JSON.parse(JSON.stringify(n)); }
 function subst(n, map) { // map: name -> AST
   if (!n || typeof n !== 'object') return n;
   if (n.t === 'var') return map.has(n.n) ? clone(map.get(n.n)) : n;
   const o = { ...n };
-  if (n.t === 'sum' || n.t === 'integral') {
+  if (n.t === 'lim') { o.to = subst(n.to, map); const m2 = new Map(map); m2.delete(n.v); o.a = subst(n.a, m2); return o; }
+  if ((n.t === 'sum' || n.t === 'integral') && n.lo !== null) {
     o.lo = subst(n.lo, map); o.hi = subst(n.hi, map);
     const m2 = new Map(map); m2.delete(n.v); o.body = subst(n.body, m2); return o;
   }
-  for (const k of ['a', 'a2', 'b', 'i', 'def']) if (n[k]) o[k] = subst(n[k], map);
+  for (const k of ['a', 'a2', 'b', 'i', 'def', 'body', 'ord']) if (n[k]) o[k] = subst(n[k], map);
   if (n.args) o.args = n.args.map(x => subst(x, map));
   if (n.items) o.items = n.items.map(x => subst(x, map));
   if (n.cases) o.cases = n.cases.map(k => ({ c: subst(k.c, map), v: k.v ? subst(k.v, map) : null }));
@@ -582,9 +756,10 @@ function D(n, v, depth = 0) {
     case 'pw': return { t: 'pw', cases: n.cases.map(k => ({ c: k.c, v: k.v ? d(k.v) : N(0) })), def: n.def ? d(n.def) : null };
     case 'list': return { t: 'list', items: n.items.map(d) };
     case 'tuple': return { t: 'tuple', items: n.items.map(d) };
-    case 'deriv': return d(D(n.a, n.v, depth + 1));
+    case 'deriv': if (n.ord) break; return d(D(n.a, n.v, depth + 1));
     case 'sum': if (n.v !== v && !hasVar(n.lo, v) && !hasVar(n.hi, v)) return { ...n, body: d(n.body) }; break;
     case 'integral': {
+      if (n.lo === null) { if (n.v === v) return n.body; break; }
       if (n.v === v || !hasVar(n.body, v)) {
         const at = x => subst(n.body, new Map([[n.v, { t: 'group', a: x }]]));
         return sb(ml(at(n.hi), d(n.hi)), ml(at(n.lo), d(n.lo)));
@@ -596,10 +771,11 @@ function D(n, v, depth = 0) {
   if (!hasVar(n, v)) return N(0);
   return { t: 'nd', v, a: n };
 }
+function Ds(a, v) { const d = D(a, v); if (E.cas) { try { const r = E.cas.simplify(d); if (r) return r; } catch (e) { } } return d; }
 function derivBody(name, k) {
   const def = DEFS[name]; if (!def) return null;
   def.dcache = def.dcache || [def.body];
-  for (let i = def.dcache.length; i <= k; i++) def.dcache[i] = D(def.dcache[i - 1], def.params[0]);
+  for (let i = def.dcache.length; i <= k; i++) def.dcache[i] = Ds(def.dcache[i - 1], def.params[0]);
   return def.dcache[k];
 }
 
@@ -610,12 +786,16 @@ function integrate(f, a, b) {
   if (a === b) return 0;
   if (a > b) return -integrate(f, b, a);
   if (!isFinite(a) || !isFinite(b)) {
-    if (a === -Infinity && b === Infinity) return integrate(t => { const x = t / (1 - t * t); return f(x) * (1 + t * t) / ((1 - t * t) ** 2); }, -1 + 1e-9, 1 - 1e-9);
-    if (b === Infinity) return integrate(t => { const x = a + t / (1 - t); return f(x) / ((1 - t) ** 2); }, 0, 1 - 1e-9);
-    if (a === -Infinity) return integrate(t => { const x = b - t / (1 - t); return f(x) / ((1 - t) ** 2); }, 0, 1 - 1e-9);
+    if (a === -Infinity && b === Infinity) return integrate(f, -Infinity, 0) + integrate(f, 0, Infinity);
+    const s = Math.max(1, Math.abs(isFinite(a) ? a : b));
+    if (b === Infinity) return gl(t => { const x = a + s * t / (1 - t); return f(x) * s / ((1 - t) ** 2); }, 0, 1 - 1e-12, 48);
+    if (a === -Infinity) return gl(t => { const x = b - s * t / (1 - t); return f(x) * s / ((1 - t) ** 2); }, 0, 1 - 1e-12, 48);
     return NaN;
   }
-  const m = 12, h = (b - a) / m; let s = 0;
+  return gl(f, a, b, 12);
+}
+function gl(f, a, b, m) {
+  const h = (b - a) / m; let s = 0;
   for (let k = 0; k < m; k++) { const c = a + (k + 0.5) * h; for (let j = 0; j < 10; j++) { const v = f(c + 0.5 * h * GL_X[j]); s += GL_W[j] * v; } }
   return s * h / 2;
 }
@@ -630,13 +810,17 @@ function compile(n, ctx = mkCtx()) {
       if (ctx.P.has(nm)) { const i = ctx.P.get(nm); return (S, A) => A[i]; }
       switch (nm) {
         case 'x': return S => S.x; case 'y': return S => S.y; case 't': return S => S.t; case 'theta': return S => S.theta; case 'r': return S => S.r;
+        case 'u': if (E.mode === '3d') return S => S.u; break; case 'v': if (E.mode === '3d') return S => S.v; break;
+        case 'rho': if (E.mode === '3d') return S => S.rho; break; case 'phi': if (E.mode === '3d') return S => S.phi; break;
+        case 'z': return S => { const v = G.z; return v !== undefined ? v : S.z; };
+        case 'i': return () => { const v = G.i; return v !== undefined ? v : E.complex ? I : NaN; };
         case 'pi': return () => Math.PI; case 'e': return () => Math.E; case 'tau': return () => 2 * Math.PI;
       }
       return () => { const v = G[nm]; return v === undefined ? NaN : v; };
     }
     case 'group': return compile(n.a, ctx);
     case 'neg': { const a = compile(n.a, ctx); return (S, A) => { const v = a(S, A); return typeof v === 'number' ? -v : bc1g(NEG, v); }; }
-    case 'abs': { const a = compile(n.a, ctx); return (S, A) => { const v = a(S, A); return typeof v === 'number' ? Math.abs(v) : bc1(Math.abs, v); }; }
+    case 'abs': { const a = compile(n.a, ctx); return (S, A) => { const v = a(S, A); return typeof v === 'number' ? Math.abs(v) : bc1g(x => isC(x) ? cabs(x) : isM(x) ? mdet(x) : num(x) ? Math.abs(x) : NaN, v); }; }
     case 'fact': { const a = compile(n.a, ctx); return (S, A) => bc1(v => gamma(v + 1), a(S, A)); }
     case 'bin': {
       const a = compile(n.a, ctx), b = compile(n.b, ctx);
@@ -646,23 +830,43 @@ function compile(n, ctx = mkCtx()) {
         case '*': return (S, A) => { const x = a(S, A), y = b(S, A); return typeof x === 'number' && typeof y === 'number' ? x * y : bc2(MUL, x, y); };
         case '/': return (S, A) => { const x = a(S, A), y = b(S, A); return typeof x === 'number' && typeof y === 'number' ? x / y : bc2(DIV, x, y); };
         case '^':
+          if (isT(n.b)) return (S, A) => { const x = a(S, A); if (isM(x) && G.T === undefined) return FN.transpose.f(x); return bc2(POW, x, b(S, A)); };
           if (n.b.t === 'num' && n.b.v === 2) return (S, A) => { const x = a(S, A); return typeof x === 'number' ? x * x : bc2(POW, x, 2); };
-          return (S, A) => { const x = a(S, A), y = b(S, A); return typeof x === 'number' && typeof y === 'number' ? pw(x, y) : bc2(POW, x, y); };
+          return (S, A) => { const x = a(S, A), y = b(S, A); if (typeof x === 'number' && typeof y === 'number') { const r = pw(x, y); return (r !== r && E.complex && isFinite(x) && isFinite(y)) ? cpow(x, y) : r; } return bc2(POW, x, y); };
       }
       break;
     }
     case 'fn': {
       const F = FN[n.n], as = n.args.map(c => compile(c, ctx));
       if (F.kind === 's') {
-        const f = F.f;
-        if (as.length === 1) { const a0 = as[0]; return (S, A) => { const v = a0(S, A); return typeof v === 'number' ? f(v) : bc1(f, v); }; }
-        return (S, A) => bcN(f, as.map(c => c(S, A)));
+        const f = F.f, cf = CF[n.n];
+        const g1 = v => { if (typeof v === 'number') { const r = f(v); return (cf && E.complex && Number.isNaN(r) && isFinite(v)) ? cf(v) : r; } if (isC(v)) return cf ? cf(v) : NaN; if (isM(v) && n.n === 'exp') return NaN; return NaN; };
+        const gN = (...xs) => { if (xs.every(num)) { const r = f(...xs); return (cf && E.complex && Number.isNaN(r) && xs.every(isFinite)) ? cf(...xs) : r; } return cf && xs.every(sc) ? cf(...xs) : NaN; };
+        if (as.length === 1) { const a0 = as[0]; return (S, A) => { const v = a0(S, A); if (typeof v === 'number') { const r = f(v); return (cf && E.complex && r !== r && v === v && isFinite(v)) ? cf(v) : r; } return isArr(v) ? bc1g(g1, v) : g1(v); }; }
+        return (S, A) => bcN(gN, as.map(c => c(S, A)));
       }
       const f = F.f; return (S, A) => f(...as.map(c => c(S, A)));
     }
     case 'call': {
-      const key = n.n + "'".repeat(n.primes || 0), as = n.args.map(c => compile(c, ctx));
+      const as = n.args.map(c => compile(c, ctx));
+      if (n.ord) {
+        const of = compile(n.ord, ctx), nm = n.n;
+        return (S, A) => {
+          const k = of(S, A); if (!num(k) || k < 0 || k > 60) return NaN; const kk = Math.round(k);
+          const key = nm + "'".repeat(kk);
+          if (!UF[key]) { if (!DEFS[nm]) return NaN; try { UF[key] = mkUF(derivBody(nm, kk), DEFS[nm].params); } catch (e) { return NaN; } }
+          return UF[key](S, as.map(c => c(S, A)));
+        };
+      }
+      const key = n.n + "'".repeat(n.primes || 0);
       return (S, A) => { const f = UF[key]; if (!f) return NaN; return f(S, as.map(c => c(S, A))); };
+    }
+    case 'lim': {
+      const to = compile(n.to, ctx), [c2, idx] = bind(ctx, n.v), body = compile(n.a, c2), side = n.side;
+      return (S, A) => {
+        const a = to(S, A); if (!num(a)) return NaN; const A2 = A ? A.slice() : [];
+        return limit(t => { A2[idx] = t; return body(S, A2); }, a, side);
+      };
     }
     case 'pw': {
       const cs = n.cases.map(k => ({ c: compileCmp(k.c, ctx), v: k.v ? compile(k.v, ctx) : null })), d = n.def ? compile(n.def, ctx) : null;
@@ -680,11 +884,17 @@ function compile(n, ctx = mkCtx()) {
     }
     case 'cmp': throw new PErr('Comparisons can only be used inside { } or list filters');
     case 'tuple': {
-      if (n.items.length !== 2) throw new PErr('Points need exactly two coordinates');
+      if (n.items.length !== 2 && n.items.length !== 3) throw new PErr('Points need two or three coordinates');
       const fx = compile(n.items[0], ctx), fy = compile(n.items[1], ctx);
-      return (S, A) => { const x = fx(S, A), y = fy(S, A); return typeof x === 'number' && typeof y === 'number' ? new Pt(x, y) : bc2((p, q) => new Pt(p, q), x, y); };
+      if (n.items.length === 3) { const fz = compile(n.items[2], ctx); return (S, A) => bcN((p, q, r) => (num(p) && num(q) && num(r)) ? new Pt(p, q, r) : NaN, [fx(S, A), fy(S, A), fz(S, A)]); }
+      return (S, A) => { const x = fx(S, A), y = fy(S, A); return typeof x === 'number' && typeof y === 'number' ? new Pt(x, y) : bc2((p, q) => (num(p) && num(q)) ? new Pt(p, q) : NaN, x, y); };
     }
     case 'list': {
+      if (n.items.length && n.items.every(it => it.t === 'list')) {
+        const rows = n.items.map(r => r.items.map(c => compile(c, ctx)));
+        if (new Set(rows.map(r => r.length)).size !== 1) throw new PErr('Every row of a matrix needs the same length');
+        return (S, A) => new Mat(rows.map(r => r.map(f => { const v = f(S, A); return sc(v) ? v : NaN; })));
+      }
       const its = n.items.map(c => c.t === 'cmp' ? compileCmp(c, ctx) : compile(c, ctx));
       return (S, A) => { const out = []; for (const f of its) { const v = f(S, A); if (isArr(v)) out.push(...v); else out.push(v); } return out; };
     }
@@ -719,8 +929,14 @@ function compile(n, ctx = mkCtx()) {
       return (S, A) => distMethod(a(S, A), m, as.map(c => c(S, A)));
     }
     case 'deriv': {
-      const dn = D(n.a, n.v);
-      return compile(dn, ctx);
+      if (!n.ord) return compile(Ds(n.a, n.v), ctx);
+      const of = compile(n.ord, ctx), asts = [n.a], fns = new Map();
+      return (S, A) => {
+        const k = of(S, A); if (!num(k) || k < 0 || k > 60) return NaN; const kk = Math.round(k);
+        let f = fns.get(kk);
+        if (!f) { for (let j = asts.length; j <= kk; j++) asts[j] = Ds(asts[j - 1], n.v); f = compile(asts[kk], ctx); fns.set(kk, f); }
+        return f(S, A);
+      };
     }
     case 'nd': {
       const v = n.v, fa = compile(n.a, ctx);
@@ -738,6 +954,11 @@ function compile(n, ctx = mkCtx()) {
       };
     }
     case 'integral': {
+      if (n.lo === null) {
+        let anti = null; if (E.cas) { try { anti = E.cas.integrate(n.body, n.v); } catch (e) { } }
+        if (anti) return compile(anti, ctx);
+        return compile({ t: 'integral', v: '__t', lo: N(0), hi: { t: 'var', n: n.v }, body: subst(n.body, new Map([[n.v, { t: 'var', n: '__t' }]])) }, ctx);
+      }
       const lo = compile(n.lo, ctx), hi = compile(n.hi, ctx), [c2, idx] = bind(ctx, n.v), body = compile(n.body, c2);
       return (S, A) => {
         const L = lo(S, A), H = hi(S, A), A2 = A ? A.slice() : [];
@@ -749,7 +970,8 @@ function compile(n, ctx = mkCtx()) {
       return (S, A) => {
         const L = lo(S, A), H = hi(S, A), A2 = A ? A.slice() : [];
         return bc2((l, h) => {
-          l = Math.round(l); h = Math.round(h); if (!isFinite(l) || !isFinite(h)) return NaN;
+          l = Math.round(l); if (h === Infinity && isFinite(l)) { const r = infSum(k => { A2[idx] = k; const v = body(S, A2); return num(v) ? v : NaN; }, l, prod); return r; }
+          h = Math.round(h); if (!isFinite(l) || !isFinite(h)) return NaN;
           if (h - l > 1e6) return NaN;
           let s = prod ? 1 : 0;
           for (let k = l; k <= h; k++) { A2[idx] = k; const v = body(S, A2); if (prod) s *= v; else s += v; }
@@ -762,6 +984,7 @@ function compile(n, ctx = mkCtx()) {
   throw new PErr('Unsupported expression');
 }
 function bc1g(f, a) { return isArr(a) ? a.map(v => bc1g(f, v)) : f(a); }
+
 function compileCmp(n, ctx) {
   const fs = n.items.map(i => compile(i, ctx)), ops = n.ops;
   if (ops.includes('~')) throw new PErr('~ is only for regressions');
@@ -776,6 +999,66 @@ function compileCmp(n, ctx) {
     return res;
   };
 }
+
+/* ======================= limits & infinite series ======================= */
+function richardson(vals, r) { // vals[k] ~ L + c*h_k with h_{k+1} = h_k / r
+  let best = null, bestErr = Infinity; const R = [];
+  for (let k = 0; k + 1 < vals.length; k++) R.push((r * vals[k + 1] - vals[k]) / (r - 1));
+  for (let k = 0; k + 1 < R.length; k++) { const e = Math.abs(R[k + 1] - R[k]); if (isFinite(e) && e < bestErr) { bestErr = e; best = R[k + 1]; } }
+  return { v: best, err: bestErr };
+}
+function seqLimit(f, xs, r) {
+  const vals = xs.map(f).map(v => num(v) ? v : isC(v) ? v : NaN);
+  if (vals.some(isC)) return NaN;
+  const fin = vals.filter(v => isFinite(v));
+  if (fin.length < 4) { const last = vals.slice(-3); if (last.every(v => v === Infinity)) return Infinity; if (last.every(v => v === -Infinity)) return -Infinity; return NaN; }
+  const tail = vals.slice(-6).filter(isFinite);
+  if (tail.length >= 4 && tail.every((v, i) => i === 0 || Math.abs(v) > Math.abs(tail[i - 1]) * 1.5) && Math.abs(tail[tail.length - 1]) > 1e6) return tail[tail.length - 1] > 0 ? Infinity : -Infinity;
+  const ex = richardson(vals.filter(isFinite), r), last = fin[fin.length - 1];
+  const scale = Math.max(1, Math.abs(last));
+  if (Math.abs(fin[fin.length - 1] - fin[fin.length - 2]) < 1e-10 * scale) return snap(last);
+  if (ex.v !== null && ex.err < 1e-6 * Math.max(1, Math.abs(ex.v))) return snap(ex.v);
+  const spread = Math.max(...tail) - Math.min(...tail);
+  if (spread < 1e-4 * scale) return snap(last);
+  return NaN;
+}
+const snap = v => { const r = Math.round(v); if (Math.abs(v - r) < 1e-9 * Math.max(1, Math.abs(v))) return r; return v; };
+function limit(f, a, side) {
+  if (a === Infinity || a === -Infinity) { const sg = a > 0 ? 1 : -1, xs = []; for (let k = 1; k <= 9; k++) xs.push(sg * Math.pow(4, k * 1.5)); return seqLimit(f, xs, 8); }
+  const one = s => { const xs = []; for (let k = 1; k <= 12; k++) xs.push(a + s * Math.pow(4, -k)); return seqLimit(f, xs, 4); };
+  if (side > 0) return one(1); if (side < 0) return one(-1);
+  const L = one(-1), R = one(1);
+  if (L === R) return L;
+  if (isFinite(L) && isFinite(R) && Math.abs(L - R) < 1e-6 * Math.max(1, Math.abs(L))) return snap((L + R) / 2);
+  return NaN;
+}
+function infSum(term, lo, prod) {
+  if (prod) { const s = infSum(k => { const t = term(k); return t > 0 ? Math.log(t) : NaN; }, lo, false); return isFinite(s) ? Math.exp(s) : s === -Infinity ? 0 : s; }
+  let s = 0, k = lo, t = 0; const ps = [];
+  const N = 2000;
+  for (; k < lo + N; k++) {
+    t = term(k); if (!num(t) || Number.isNaN(t)) return NaN; if (!isFinite(t)) return t;
+    s += t; ps.push(s);
+    if (k - lo > 20 && Math.abs(t) < 1e-17 * Math.max(1, Math.abs(s)) && Math.abs(term(k + 1)) < 1e-17 * Math.max(1, Math.abs(s))) return s;
+  }
+  // terms must go to zero
+  const tN = term(k), t2N = term(2 * k), t4N = term(4 * k);
+  const alt = ps.length > 10 && Math.sign(term(k)) !== Math.sign(term(k + 1));
+  if (!alt && (Math.abs(t4N) > 1e-9 && Math.abs(t4N) >= Math.abs(tN) * 0.999)) return Math.sign(tN) > 0 ? Infinity : tN < 0 ? -Infinity : NaN;
+  if (alt) { // repeated averaging of partial sums (Euler transform)
+    let seq = ps.slice(-40);
+    for (let r = 0; r < 30 && seq.length > 2; r++) seq = seq.slice(1).map((v, i) => (v + seq[i]) / 2);
+    return snap(seq[seq.length - 1]);
+  }
+  // positive tail: decay rate p from t(N)/t(2N)
+  const p = Math.log2(Math.abs(tN / t2N));
+  if (!(p > 1.0005) && Math.abs(tN) > 1e-15) return tN > 0 ? Infinity : -Infinity;
+  // Euler–Maclaurin tail: sum_{n>=k} f(n) ≈ ∫_k^∞ f + f(k)/2 - f'(k)/12
+  const tail = gl(u => { const v = term(k / u); return num(v) ? v * k / (u * u) : 0; }, 1e-9, 1, 24), h = 1e-3 * k, dfk = (term(k + h) - term(k - h)) / (2 * h);
+  if (!isFinite(tail)) return NaN;
+  return s + tail + tN / 2 - dfk / 12;
+}
+E.limit = limit; E.infSum = infSum;
 
 /* ======================= regression ======================= */
 function solveLin(M, b) {
@@ -822,7 +1105,13 @@ const flipOp = o => ({ '<': '>', '>': '<', '<=': '>=', '>=': '<=', '=': '=' }[o]
 const isV = (n, name) => n && n.t === 'var' && n.n === name;
 const dispName = n => (n === 'theta' ? 'θ' : GREEK.includes(n) ? n : n.replace(/_(.*)$/, '₍$1₎').replace(/₍(.*)₎/, (m, s) => '_' + s));
 
-function analyze(rows) {
+function analyze(rows, opts = {}) {
+  E.mode = opts.mode || '2d'; E.complex = opts.complex !== false;
+  const userZ = rows.some(r => r.type === 'expr' && /^\s*z\s*=/.test(r.latex || '') && E.mode === '2d');
+  RESERVED.clear(); ['x', 'y', 't', 'theta', 'r'].forEach(v => RESERVED.add(v));
+  if (E.mode === '3d') ['z', 'u', 'v', 'rho', 'phi'].forEach(v => RESERVED.add(v));
+  else if (E.complex && !userZ) RESERVED.add('z');
+  CONSTS.delete('i'); if (E.complex) CONSTS.add('i');
   for (const k in G) delete G[k];
   for (const k in UF) delete UF[k];
   DEFS = Object.create(null);
@@ -850,7 +1139,7 @@ function analyze(rows) {
     } catch (e) { res.error = e.message; }
   }
   // ---------- parse ----------
-  for (const row of exprRows) { const res = R(row.id); if (res.error || res.empty) continue; try { res.ast = parseTokens(res.tokens, fnNames); if (!res.ast) res.empty = true; } catch (e) { res.error = e.message; } }
+  for (const row of exprRows) { const res = R(row.id); if (res.error || res.empty) continue; try { res.ast = liftLim(parseTokens(res.tokens, fnNames)); if (!res.ast) res.empty = true; } catch (e) { res.error = e.message; } }
   for (const row of rows) if (row.type === 'table') {
     const res = R(row.id);
     res.cols.forEach((c, i) => { if (c.error || !c.tokens.length) return; try { c.ast = parseTokens(c.tokens, fnNames); } catch (e) { c.error = e.message; } });
@@ -1012,8 +1301,12 @@ function analyze(rows) {
   for (const row of exprRows) {
     const res = R(row.id);
     if (res.error || res.empty) continue;
-    try { classify(row, res, items, { varDefs, setMissing, missingIn, evalVar }); }
+    try { (E.mode === '3d' ? classify3D : classify)(row, res, items, { varDefs, setMissing, missingIn, evalVar }); }
     catch (e) { res.error = e instanceof PErr ? e.message : String(e.message || e); }
+    if (!res.error && E.cas) {
+      try { const sy = symbolicOf(res); if (sy) res.sym = sy; } catch (e) { }
+      try { if (typeof res.value === 'number' && isFinite(res.value) && !res.slider) { const ex = E.cas.evalExact(res.kind === 'vardef' ? res.body : res.ast); res.exact = ex && ex.latex; res.frac = E.cas.fraction(res.value); } } catch (e) { }
+    }
   }
   for (const row of rows) if (row.type === 'table') {
     try { classifyTable(row, R(row.id), items, { varDefs, setMissing, missingIn, fnNames, evalVar }); }
@@ -1049,17 +1342,19 @@ function classify(row, res, items, env) {
   const a = res.ast, base = { row, id: row.id };
   const ALL = new Set(['x', 'y', 'r', 'theta']);
   const mkF = (node, vname) => { const f = compile(node); return u => { S[vname] = u; return f(S, []); }; };
-  const pushFx = (type, f, op, extra = {}) => { const fs = splitList(f, [0.123, 1.234, -2.71]); fs.forEach((g, i) => items.push({ ...base, type, f: g, op, sub: i, ...extra })); res.graph = true; };
+  const pushFx = (type, f, op, extra = {}) => { const fs = splitList(f, [0.123, 1.234, -2.71]); fs.forEach((g, i) => items.push({ ...base, type, f: g, op, sub: i, ...extra, ...(fs.length === 1 && type === 'fx' ? { fre: x => { const v = f(x); return isC(v) ? v.re : num(v) ? v : NaN; }, fim: x => { const v = f(x); return isC(v) ? v.im : num(v) ? 0 : NaN; } } : {}) })); res.graph = true; };
   if (res.kind === 'vardef') {
     const Rr = res.body, v = G[res.name];
     if (isNumLit(Rr) && typeof v === 'number') { res.slider = { name: res.name, value: numLitVal(Rr), lit: Rr.t === 'num' ? Rr.s : '-' + Rr.a.s }; return; }
     if (v instanceof Pt || (isArr(v) && v.length && v[0] instanceof Pt)) { pushPoints(res, base, items, v, Rr); return; }
     if (v instanceof Poly || (isArr(v) && v[0] instanceof Poly)) { items.push({ ...base, type: 'poly', polys: isArr(v) ? v : [v] }); res.graph = true; return; }
+    if (special2D(res, base, items, v)) return;
     res.value = v; return;
   }
   if (res.kind === 'fndef') {
     const f = UF[res.name]; if (!f) return; const p = res.params;
-    if (p.length === 1 && p[0] === 'x') pushFx('fx', x => f(S, [x]), '=');
+    if (p.length === 1 && p[0] === 'z' && E.complex) { items.push({ ...base, type: 'domain', f: (re, im) => f(S, [C(re, im)]) }); res.graph = true; res.complexFn = true; }
+    else if (p.length === 1 && p[0] === 'x') pushFx('fx', x => f(S, [x]), '=');
     else if (p.length === 1 && p[0] === 'y') pushFx('fy', y => f(S, [y]), '=');
     return;
   }
@@ -1103,14 +1398,108 @@ function classify(row, res, items, env) {
     for (let i = 0; i < n; i++) items.push({ ...base, type: 'param', fx: fxs[Math.min(i, fxs.length - 1)], fy: fys[Math.min(i, fys.length - 1)], sub: i });
     res.graph = true; res.domain = 't'; return;
   }
-  if (!env.setMissing(res, env.missingIn(a, new Set(['x'])))) return;
+  if (!env.setMissing(res, env.missingIn(a, new Set(['x', 'z'])))) return;
+  if (used(a).has('z')) { if (used(a).has('x')) throw new PErr('Use either x (real graph) or z (complex function), not both'); const f = compile(a); items.push({ ...base, type: 'domain', f: (re, im) => { S.z = C(re, im); return f(S, []); } }); res.graph = true; res.complexFn = true; return; }
   if (used(a).has('x')) return pushFx('fx', mkF(a, 'x'), '=');
   S.x = S.y = NaN;
   const v = compile(a)(S, []);
+  if (special2D(res, base, items, v)) { res.value = v; return; }
   if (v instanceof Pt || (isArr(v) && v.length && v[0] instanceof Pt)) { pushPoints(res, base, items, v, a); return; }
   if (v instanceof Poly || (isArr(v) && v.length && v[0] instanceof Poly)) { items.push({ ...base, type: 'poly', polys: isArr(v) ? v : [v] }); res.graph = true; return; }
   if (v instanceof Dist) { const d = v; items.push({ ...base, type: 'fx', op: '=', f: x => distPdf(d, d.kind === 'binomial' || d.kind === 'poisson' ? Math.round(x) : x), sub: 0 }); res.graph = true; return; }
   res.value = v;
+}
+function special2D(res, base, items, v) {
+  const L = isArr(v) ? v : [v];
+  if (L.length && L.every(isC)) { items.push({ ...base, type: 'points', pts: L.map(c => new Pt(c.re, c.im)) }); res.graph = true; res.point = true; res.value = v; return true; }
+  if (L.length && L.every(x => x instanceof Vec)) { items.push({ ...base, type: 'vectors', vecs: L }); res.graph = true; res.vector = true; return true; }
+  if (v instanceof Xform) { items.push({ ...base, type: 'xform', m: v.m }); res.graph = true; return true; }
+  return false;
+}
+function classify3D(row, res, items, env) {
+  const a = res.ast, base = { row, id: row.id };
+  const ALL = new Set(['x', 'y', 'z', 'r', 'theta', 'rho', 'phi']);
+  const add = it => { items.push({ ...base, ...it }); res.graph = true; };
+  const sph = (x, y, z) => { S.x = x; S.y = y; S.z = z; S.r = Math.hypot(x, y); S.rho = Math.hypot(x, y, z); S.theta = Math.atan2(y, x) / E.ANG; S.phi = Math.acos(z / (S.rho || 1)) / E.ANG; };
+  const val3 = (v) => {
+    const L = isArr(v) ? v : [v];
+    if (L.length && L.every(p => p instanceof Pt)) { add({ type: '3d', g: { type: 'points', pts: L.map(p => [p.x, p.y, p.z || 0]) } }); res.point = true; return true; }
+    if (L.length && L.every(p => p instanceof Vec)) { add({ type: '3d', g: { type: 'vectors', vecs: L.map(q => ({ from: [q.from.x, q.from.y, q.from.z || 0], to: [q.to.x, q.to.y, q.to.z || 0] })) } }); res.vector = true; return true; }
+    if (L.length && L.every(isC)) { add({ type: '3d', g: { type: 'points', pts: L.map(c => [c.re, c.im, 0]) } }); res.point = true; res.value = v; return true; }
+    if (v instanceof Xform) { const M = v.m, cols = [0, 1, 2].map(j => [0, 1, 2].map(i => M.r === 3 ? M.rows[i][j] : (i < 2 && j < 2 ? M.rows[i][j] : (i === j ? 1 : 0)))); const P = (x, y, z) => [0, 1, 2].map(i => cols[0][i] * x + cols[1][i] * y + cols[2][i] * z); const segs = []; for (const [p, q] of [[[0,0,0],[1,0,0]],[[0,0,0],[0,1,0]],[[0,0,0],[0,0,1]],[[1,0,0],[1,1,0]],[[1,0,0],[1,0,1]],[[0,1,0],[1,1,0]],[[0,1,0],[0,1,1]],[[0,0,1],[1,0,1]],[[0,0,1],[0,1,1]],[[1,1,0],[1,1,1]],[[1,0,1],[1,1,1]],[[0,1,1],[1,1,1]]]) segs.push([P(...p), P(...q)]); add({ type: '3d', g: { type: 'segments', segs } }); items.push({ ...base, type: '3d', g: { type: 'vectors', vecs: cols.map(c => ({ from: [0, 0, 0], to: c })) } }); return true; }
+    return false;
+  };
+  if (res.kind === 'vardef') { const Rr = res.body, v = G[res.name]; if (isNumLit(Rr) && num(v)) { res.slider = { name: res.name, value: numLitVal(Rr), lit: '' }; return; } if (val3(v)) return; res.value = v; return; }
+  if (res.kind === 'fndef') { const f = UF[res.name]; if (!f) return; const p = res.params; if (p.length === 2 && p[0] === 'x' && p[1] === 'y') add({ type: '3d', g: { type: 'surface', axis: 'z', f: (x, y) => { const v = f(S, [x, y]); return num(v) ? v : NaN; } } }); return; }
+  if (res.kind === 'reg') return;
+  const num3 = (f) => (...xs) => { const v = f(...xs); return num(v) ? v : NaN; };
+  if (a.t === 'cmp') {
+    if (!env.setMissing(res, env.missingIn(a, ALL))) return;
+    if (a.ops.length !== 1 || a.ops[0] !== '=') throw new PErr('3D inequalities aren’t supported yet');
+    const [L, Rr] = a.items;
+    const ex = (lv, rv, axis, va, vb) => { if (isV(lv, axis) && onlyUses(rv, [va, vb])) { const f = compile(rv); add({ type: '3d', g: { type: 'surface', axis, f: num3((p, q) => { S[va] = p; S[vb] = q; return f(S, []); }) } }); return true; } return false; };
+    for (const [l, r] of [[L, Rr], [Rr, L]]) {
+      if (ex(l, r, 'z', 'x', 'y') || ex(l, r, 'x', 'y', 'z') || ex(l, r, 'y', 'x', 'z')) return;
+      if (isV(l, 'rho') && onlyUses(r, ['theta', 'phi'])) { const f = compile(r); add({ type: '3d', g: { type: 'paramSurface', u: [0, 2 * Math.PI], v: [0, Math.PI], f: (th, ph) => { S.theta = th / E.ANG; S.phi = ph / E.ANG; const p = f(S, []); return num(p) ? [p * Math.sin(ph) * Math.cos(th), p * Math.sin(ph) * Math.sin(th), p * Math.cos(ph)] : [NaN, NaN, NaN]; } } }); res.coord = 'spherical'; return; }
+      if (isV(l, 'r') && onlyUses(r, ['theta', 'z'])) { const f = compile(r); add({ type: '3d', g: { type: 'paramSurface', u: [0, 2 * Math.PI], v: [-10, 10], cyl: true, f: (th, z) => { S.theta = th / E.ANG; S.z = z; const p = f(S, []); return num(p) ? [p * Math.cos(th), p * Math.sin(th), z] : [NaN, NaN, NaN]; } } }); res.coord = 'cylindrical'; return; }
+      if (isV(l, 'z') && onlyUses(r, ['r', 'theta']) && used(r).size) { const f = compile(r); add({ type: '3d', g: { type: 'paramSurface', u: [0, 10], v: [0, 2 * Math.PI], f: (rr, th) => { S.r = rr; S.theta = th / E.ANG; const p = f(S, []); return num(p) ? [rr * Math.cos(th), rr * Math.sin(th), p] : [NaN, NaN, NaN]; } } }); res.coord = 'cylindrical'; return; }
+    }
+    const fl = compile(L), fr = compile(Rr);
+    add({ type: '3d', g: { type: 'implicit', g: (x, y, z) => { sph(x, y, z); const p = fl(S, []), q = fr(S, []); return num(p) && num(q) ? p - q : NaN; } } });
+    return;
+  }
+  if (a.t === 'tuple' && a.items.length === 3) {
+    const u = used(a);
+    if (u.has('u') || u.has('v')) {
+      if (!env.setMissing(res, env.missingIn(a, new Set(['u', 'v'])))) return;
+      const fs = a.items.map(i => compile(i));
+      add({ type: '3d', g: { type: 'paramSurface', u: [row.umin ?? 0, row.umax ?? 1], v: [row.vmin ?? 0, row.vmax ?? 1], f: (uu, vv) => { S.u = uu; S.v = vv; return fs.map(f => { const q = f(S, []); return num(q) ? q : NaN; }); } } }); res.domain = 'uv'; return;
+    }
+    if (u.has('t')) {
+      if (!env.setMissing(res, env.missingIn(a, new Set(['t'])))) return;
+      const fs = a.items.map(i => compile(i));
+      add({ type: '3d', g: { type: 'curve', t: [row.tmin ?? 0, row.tmax ?? 1], f: t => { S.t = t; return fs.map(f => { const q = f(S, []); return num(q) ? q : NaN; }); } } }); res.domain = 't'; return;
+    }
+  }
+  if (!env.setMissing(res, env.missingIn(a, new Set(['x', 'y'])))) return;
+  const u = used(a);
+  if (u.has('x') || u.has('y')) { const f = compile(a); add({ type: '3d', g: { type: 'surface', axis: 'z', f: num3((x, y) => { S.x = x; S.y = y; return f(S, []); }) } }); return; }
+  S.x = S.y = S.z = NaN;
+  const v = compile(a)(S, []);
+  if (val3(v)) { if (v instanceof Vec || v instanceof Pt) res.value = v; return; }
+  res.value = v;
+}
+function hasSym(n) { let f = false; const w = m => { if (!m || typeof m !== 'object' || f) return; if (m.t === 'deriv' || (m.t === 'integral' && m.lo === null) || (m.t === 'call' && (m.primes || m.ord)) || (m.t === 'fn' && ['simplify', 'expand', 'factor'].includes(m.n))) f = true; children(m).forEach(w); }; w(n); return f; }
+function symbolicOf(res) {
+  let node = res.kind === 'fndef' || res.kind === 'vardef' ? res.body : res.ast;
+  if (!node || res.kind === 'reg') return null;
+  let lhs = null;
+  if (node.t === 'cmp' && node.ops.length === 1 && node.ops[0] === '=') { lhs = node.items[0]; node = node.items[1]; }
+  if (!hasSym(node)) return null;
+  let indefinite = false, depth = 0;
+  const X = n => {
+    if (!n || typeof n !== 'object') return n;
+    if (++depth > 400) throw new Error('too deep');
+    switch (n.t) {
+      case 'deriv': { let k = 1; if (n.ord) { S.x = NaN; const kv = compile(n.ord)(S, []); if (!Number.isFinite(kv)) throw new Error('order'); k = Math.round(kv); } let d = X(n.a); for (let j = 0; j < k; j++) d = E.cas.derivative(d, n.v); return d; }
+      case 'integral': if (n.lo === null) { const b = X(n.body), r = E.cas.integrate(b, n.v); if (!r) throw new Error('no antiderivative'); indefinite = true; return r; } break;
+      case 'call': {
+        const def = DEFS[n.n]; if (!def) return n;
+        let k = n.primes || 0; if (n.ord) { S.x = NaN; const kv = compile(n.ord)(S, []); if (!Number.isFinite(kv)) throw new Error('order'); k = Math.round(kv); }
+        let body = def.body; for (let j = 0; j < k; j++) body = E.cas.derivative(body, def.params[0]);
+        return X(subst(body, new Map(def.params.map((p, i) => [p, { t: 'group', a: X(n.args[i]) }]))));
+      }
+      case 'fn': if (n.n === 'simplify') return E.cas.simplify(X(n.args[0])); if (n.n === 'expand') return E.cas.expand(X(n.args[0])); if (n.n === 'factor') return E.cas.factor(X(n.args[0])); break;
+    }
+    const o = { ...n };
+    for (const k of ['a', 'b', 'body', 'lo', 'hi', 'to', 'def']) if (n[k] && typeof n[k] === 'object') o[k] = X(n[k]);
+    if (n.args) o.args = n.args.map(X); if (n.items) o.items = n.items.map(X);
+    if (n.cases) o.cases = n.cases.map(c => ({ c: X(c.c), v: c.v ? X(c.v) : null }));
+    return o;
+  };
+  const r = E.cas.simplify(X(node)); if (!r) return null;
+  const lx = E.cas.toLatex(r); if (!lx) return null;
+  return lx + (indefinite ? '+C' : '');
 }
 function pushPoints(res, base, items, v, node) {
   const pts = (isArr(v) ? v : [v]).filter(p => p instanceof Pt);
@@ -1120,6 +1509,7 @@ function pushPoints(res, base, items, v, node) {
     it.dx = dragOf(node.items[0]); it.dy = dragOf(node.items[1]);
   }
   items.push(it); res.graph = true; res.point = true;
+  if (node.t !== 'tuple' && !(isArr(v) && v.length > 1)) res.value = v;
 }
 function classifyTable(row, res, items, env) {
   const cols = res.cols;
@@ -1156,7 +1546,11 @@ function classifyTable(row, res, items, env) {
 
 /* ======================= formatting ======================= */
 function fmt(v, html = true) {
-  if (v instanceof Pt) return `(${fmt(v.x, html)}, ${fmt(v.y, html)})`;
+  if (v instanceof Pt) return `(${fmt(v.x, html)}, ${fmt(v.y, html)}${v.z !== undefined ? ', ' + fmt(v.z, html) : ''})`;
+  if (isC(v)) { const re = v.re, im = v.im; const ims = Math.abs(im) === 1 ? '' : fmt(Math.abs(im), html); const ip = `${ims}<i>i</i>`.replace(/<\/?i>/g, html ? m => m : () => ''); if (Math.abs(re) < 1e-15) return (im < 0 ? '−' : '') + ip; return `${fmt(re, html)} ${im < 0 ? '−' : '+'} ${ip}`; }
+  if (v instanceof Mat) return html ? `<span class="mat"><table>${v.rows.map(r => `<tr>${r.map(x => `<td>${fmt(x, html)}</td>`).join('')}</tr>`).join('')}</table></span>` : `[${v.rows.map(r => '[' + r.map(x => fmt(x, false)).join(', ') + ']').join(', ')}]`;
+  if (v instanceof Vec) return `vector ${fmt(v.from, html)} → ${fmt(v.to, html)}`;
+  if (v instanceof Xform) return 'linear transformation';
   if (isArr(v)) { const s = v.slice(0, 12).map(x => fmt(x, html)); return `[${s.join(', ')}${v.length > 12 ? ', …' : ''}]`; }
   if (v instanceof Dist) return v.kind + ' distribution';
   if (typeof v === 'boolean') return v ? 'true' : 'false';
@@ -1169,7 +1563,7 @@ function fmt(v, html = true) {
   return Number(v.toPrecision(10)).toString().replace('-', '−');
 }
 
-Object.assign(E, { PErr, Pt, Poly, Dist, G, UF, S, RESERVED, CONSTS, GREEK, FN, lex, parse, parseTokens, analyze, compile, D, freeVars, fmt, isNumLit, numLitVal, dispName, integrate });
+Object.assign(E, { cabs, carg, isC, PErr, Pt, Cx, Mat, Vec, Xform, Poly, Dist, subst, children, hasSym, G, UF, S, RESERVED, CONSTS, GREEK, FN, lex, parse, parseTokens, analyze, compile, D, freeVars, fmt, isNumLit, numLitVal, dispName, integrate });
 root.GEngine = E;
 if (typeof module !== 'undefined') module.exports = E;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -7,7 +7,7 @@ css = css.replace(/@font-face\s*{[^}]*}/, `@font-face{font-family:Symbola;src:ur
 const parts = {
   '/*MQCSS*/': css, '/*APPCSS*/': r('src/style.css'),
   '/*JQ*/': safe(r('node_modules/jquery/dist/jquery.min.js')), '/*MQJS*/': safe(r('node_modules/mathquill/build/mathquill.min.js')),
-  '/*ENGINE*/': safe(r('src/engine.js')), '/*APP*/': safe(r('src/app.js')),
+  '/*THREE*/': safe(r('node_modules/three/build/three.min.js')), '/*ENGINE*/': safe(r('src/engine.js')), '/*CAS*/': safe(r('src/cas.js')), '/*G3D*/': safe(r('src/graph3d.js')), '/*APP*/': safe(r('src/app.js')),
 };
 let html = r('src/template.html');
 for (const [k, v] of Object.entries(parts)) html = html.split(k).join(v);

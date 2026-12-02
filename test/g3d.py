@@ -1,0 +1,23 @@
+from playwright.sync_api import sync_playwright
+with sync_playwright() as p:
+    b = p.chromium.launch(executable_path='/usr/bin/google-chrome', args=['--no-sandbox', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'])
+    pg = b.new_page(viewport={'width': 1100, 'height': 760})
+    errs = []
+    pg.on('pageerror', lambda e: errs.append('PAGE ' + str(e)))
+    pg.on('console', lambda m: errs.append('CONSOLE ' + m.text) if m.type in ('error', 'warning') else None)
+    pg.goto('file:///home/claude/gc/test/g3d.html'); pg.wait_for_timeout(1500)
+    pg.screenshot(path='/home/claude/gc/test/g3d_default.png')
+    pg.mouse.move(550, 380); pg.mouse.down(); pg.mouse.move(700, 330, steps=10); pg.mouse.up(); pg.wait_for_timeout(500)
+    pg.screenshot(path='/home/claude/gc/test/g3d_rotated.png')
+    pg.mouse.move(550, 380); pg.mouse.wheel(0, -500); pg.wait_for_timeout(1200)
+    pg.screenshot(path='/home/claude/gc/test/g3d_zoomed.png')
+    pg.evaluate("g.setSettings({gridType:'polar'}); g.resetView()"); pg.wait_for_timeout(1200)
+    pg.mouse.move(560, 300); pg.wait_for_timeout(300)
+    pg.screenshot(path='/home/claude/gc/test/g3d_polar.png')
+    print('hover', pg.evaluate('JSON.stringify(window.lastHover||null)'))
+    t = pg.evaluate("()=>{const t=performance.now(); for(let i=0;i<10;i++){g.yaw+=0.05; g.render();} return (performance.now()-t)/10}")
+    print('ms per rotate frame (swiftshader):', round(t, 1))
+    t = pg.evaluate("()=>{const t=performance.now(); g.invalidate(); g.render(); return performance.now()-t}")
+    print('ms full resample:', round(t, 1))
+    print('\n'.join(errs) or 'no errors')
+    b.close()
