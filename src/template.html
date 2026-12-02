@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Graphing Calculator</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232a2a2a'/%3E%3Cpath d='M5 25C11 25 12 7 16 7s5 18 11 18' fill='none' stroke='%232d70b3' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
+<style>/*MQCSS*/</style>
+<style>/*APPCSS*/</style>
+</head>
+<body>
+<div id="app">
+  <header id="hdr">
+    <button class="hb" id="menuBtn" title="Graphs, examples and files" aria-label="Menu"><svg width="20" height="20" viewBox="0 0 20 20"><path d="M3 5h14M3 10h14M3 15h14" stroke="#fff" stroke-width="2" stroke-linecap="round"/></svg></button>
+    <input id="title" value="Untitled Graph" aria-label="Graph title" spellcheck="false">
+    <div id="brand"><svg width="24" height="24" viewBox="0 0 32 32"><path d="M4 25C10 25 11 7 16 7s6 18 12 18" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round"/></svg>graphing calculator</div>
+    <span class="sp"></span>
+    <button class="hb" id="helpBtn" title="Keyboard shortcuts and syntax" aria-label="Help"><svg width="20" height="20" viewBox="0 0 20 20"><circle cx="10" cy="10" r="8" fill="none" stroke="#fff" stroke-width="1.6"/><path d="M7.6 7.6a2.5 2.5 0 114 2c-.9.6-1.6 1-1.6 2.2" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/><circle cx="10" cy="14.6" r="1" fill="#fff"/></svg></button>
+  </header>
+  <div class="menu" id="menu" hidden style="top:50px;left:6px"></div>
+  <div class="menu" id="help" hidden style="top:50px;right:6px;width:330px;padding:12px 16px;font-size:13px;line-height:1.55"></div>
+  <div id="main">
+    <aside id="panel">
+      <div id="ptools">
+        <button class="pt" id="addBtn" title="Add item" aria-label="Add item"><svg width="20" height="20" viewBox="0 0 20 20"><path d="M10 3.5v13M3.5 10h13" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg></button>
+        <button class="pt" id="undoBtn" title="Undo (Ctrl+Z)" aria-label="Undo"><svg width="20" height="20" viewBox="0 0 20 20"><path d="M7 4.5L3 8.5l4 4M3.5 8.5H12a4.5 4.5 0 010 9H9" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+        <button class="pt" id="redoBtn" title="Redo (Ctrl+Y)" aria-label="Redo"><svg width="20" height="20" viewBox="0 0 20 20"><path d="M13 4.5l4 4-4 4M16.5 8.5H8a4.5 4.5 0 000 9h3" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+        <span class="sp"></span>
+        <button class="pt" id="clearBtn" title="Delete all" aria-label="Delete all"><svg width="18" height="18" viewBox="0 0 18 18"><path d="M3.5 5h11M7 5V3h4v2M5 5l.8 10.5h6.4L13 5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg></button>
+        <button class="pt" id="collapseBtn" title="Hide list" aria-label="Hide expression list"><svg width="20" height="20" viewBox="0 0 20 20"><path d="M10 5l-5 5 5 5M15 5l-5 5 5 5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      </div>
+      <div id="list"></div>
+      <div id="resizer"></div>
+    </aside>
+    <div class="menu" id="addMenu" hidden style="top:42px;left:4px"></div>
+    <div id="gwrap">
+      <canvas id="cv"></canvas>
+      <button class="cb" id="expand" hidden title="Show list" aria-label="Show expression list"><svg width="20" height="20" viewBox="0 0 20 20"><path d="M10 5l5 5-5 5M5 5l5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      <div id="ctl">
+        <button class="cb" id="wrench" title="Graph settings" aria-label="Graph settings"><svg width="20" height="20" viewBox="0 0 20 20"><path d="M13.5 2.5a4 4 0 00-3.8 5.3L3 14.5 5.5 17l6.7-6.7a4 4 0 005.3-3.8l-2.4 2.4-2.6-.6-.6-2.6z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg></button>
+        <div class="zg">
+          <button class="cb" id="zin" title="Zoom in" aria-label="Zoom in"><svg width="16" height="16" viewBox="0 0 16 16"><path d="M8 2v12M2 8h12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+          <button class="cb" id="zout" title="Zoom out" aria-label="Zoom out"><svg width="16" height="16" viewBox="0 0 16 16"><path d="M2 8h12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+        </div>
+        <button class="cb" id="home" title="Default viewport" aria-label="Default viewport" hidden><svg width="18" height="18" viewBox="0 0 18 18"><path d="M2.5 8.5L9 3l6.5 5.5M4.5 7v8h3.5v-4h2v4h3.5V7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg></button>
+      </div>
+      <div id="settings" hidden></div>
+      <button class="cb" id="kbtn" title="Show keypad" aria-label="Show keypad"><svg width="26" height="18" viewBox="0 0 26 18"><rect x="1" y="1" width="24" height="16" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M5 6h2M9 6h2M13 6h2M17 6h4M5 10h2M9 10h2M13 10h2M17 10h4M8 14h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
+    </div>
+  </div>
+  <div id="keypad" hidden></div>
+</div>
+<div id="stylem" hidden></div>
+<input type="file" id="fileIn" accept=".json,application/json" hidden>
+<script>/*JQ*/</script>
+<script>/*MQJS*/</script>
+<script>/*ENGINE*/</script>
+<script>/*APP*/</script>
+</body>
+</html>

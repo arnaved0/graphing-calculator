@@ -1,0 +1,52 @@
+name: Build desktop apps
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            script: pack:win
+          - os: macos-latest
+            script: pack:mac
+          - os: ubuntu-latest
+            script: pack:linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm ci
+      - run: npm run ${{ matrix.script }}
+      - name: Sign (ad-hoc) and zip the Mac apps
+        if: runner.os == 'macOS'
+        run: |
+          for a in arm64 x64; do
+            app="out/Graphing Calculator-darwin-$a/Graphing Calculator.app"
+            codesign --force --deep -s - "$app"
+            name=$([ "$a" = arm64 ] && echo AppleSilicon || echo Intel)
+            ditto -c -k --keepParent "$app" "Graphing-Calculator-Mac-$name.zip"
+          done
+      - name: Zip the Windows app
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive -Path "out/Graphing Calculator-win32-x64" -DestinationPath Graphing-Calculator-Windows-x64.zip
+      - name: Zip the Linux app
+        if: runner.os == 'Linux'
+        run: |
+          cd out && zip -qry ../Graphing-Calculator-Linux-x64.zip "Graphing Calculator-linux-x64"
+          cd .. && npm run build && cp dist/index.html Graphing-Calculator-offline.html
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'latest' }}
+          name: Graphing Calculator ${{ github.ref_type == 'tag' && github.ref_name || 'latest' }}
+          files: |
+            Graphing-Calculator-*.zip
+            Graphing-Calculator-offline.html

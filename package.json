@@ -1,0 +1,22 @@
+{
+  "name": "graphing-calculator",
+  "productName": "Graphing Calculator",
+  "version": "1.0.0",
+  "description": "A Desmos-style graphing calculator: typeset math input, tables, lists, derivatives, integrals, regressions.",
+  "main": "electron/main.js",
+  "license": "MIT",
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "npm run build && electron .",
+    "pack:win": "npm run build && electron-packager . \"Graphing Calculator\" --platform=win32 --arch=x64 --out=out --overwrite --ignore=\"^/(src|test|out|docs|\\.github)\" --app-copyright=\"MIT\"",
+    "pack:mac": "npm run build && electron-packager . \"Graphing Calculator\" --platform=darwin --arch=x64,arm64 --out=out --overwrite --ignore=\"^/(src|test|out|docs|\\.github)\" --app-bundle-id=io.github.arnaved0.graphingcalculator",
+    "pack:linux": "npm run build && electron-packager . \"Graphing Calculator\" --platform=linux --arch=x64 --out=out --overwrite --ignore=\"^/(src|test|out|docs|\\.github)\""
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@electron/packager": "^18.3.6",
+    "electron": "^33.4.11",
+    "jquery": "3.7.1",
+    "mathquill": "0.10.1"
+  }
+}
