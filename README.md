@@ -25,7 +25,7 @@ npm start            # runs the desktop app
 npm run pack:win     # / pack:mac / pack:linux
 ```
 
-Pushing to `main` deploys GitHub Pages. Pushing a tag like `v1.0.1` builds the desktop apps and attaches them to a release.
+Pushing to `main` deploys GitHub Pages and builds the desktop apps into a release named after the `version` in package.json (bump it to publish a new release).
 
 ### macOS note
 The Mac app is not notarized. The first time, right-click the app and choose **Open**. If macOS says it is damaged, run `xattr -cr "/Applications/Graphing Calculator.app"`.

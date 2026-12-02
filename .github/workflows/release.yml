@@ -1,7 +1,8 @@
 name: Build desktop apps
 on:
   push:
-    tags: ['v*']
+    branches: [main]
+    paths: ['src/**', 'electron/**', 'package.json', 'build.mjs', '.github/workflows/release.yml']
   workflow_dispatch:
 permissions:
   contents: write
@@ -43,10 +44,15 @@ jobs:
         run: |
           cd out && zip -qry ../Graphing-Calculator-Linux-x64.zip "Graphing Calculator-linux-x64"
           cd .. && npm run build && cp dist/index.html Graphing-Calculator-offline.html
+      - name: Read version
+        id: ver
+        shell: bash
+        run: echo "v=v$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'latest' }}
-          name: Graphing Calculator ${{ github.ref_type == 'tag' && github.ref_name || 'latest' }}
+          tag_name: ${{ steps.ver.outputs.v }}
+          name: Graphing Calculator ${{ steps.ver.outputs.v }}
+          make_latest: true
           files: |
             Graphing-Calculator-*.zip
             Graphing-Calculator-offline.html
