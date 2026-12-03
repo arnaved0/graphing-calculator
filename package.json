@@ -1,7 +1,7 @@
 {
   "name": "graphing-calculator",
   "productName": "Graphing Calculator",
-  "version": "2.4.1",
+  "version": "2.4.2",
   "description": "A Desmos-style graphing calculator: typeset math input, tables, lists, derivatives, integrals, regressions.",
   "main": "electron/main.js",
   "license": "MIT",

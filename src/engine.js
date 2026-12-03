@@ -1732,11 +1732,16 @@ function analyze(rows, opts = {}) {
     const brow = rows.find(r => r.id === id);
     if (brow && Array.isArray(brow.base)) {
       base = [];
+      const ctxB = mkCtx(); res.params.forEach((p, i) => ctxB.P.set(p, i)); ctxB.n = res.params.length;
+      if (res.params.length === 1) for (const al of ['x', 'n', 't']) if (!ctxB.P.has(al)) ctxB.P.set(al, 0);
+      const norm = t => String(t).trim().replace(/≤|=</g, '\\le ').replace(/≥|=>/g, '\\ge ').replace(/π/g, '\\pi ').replace(/θ/g, '\\theta ').replace(/·/g, '*');
       for (const b of brow.base) {
         if (!b || !String(b.a ?? '').trim() || !String(b.v ?? '').trim()) continue;
         try {
-          const as = String(b.a).split(',').map(t => compile(parseTokens(lex(t.trim()), fnNames)));
-          const vf = compile(parseTokens(lex(String(b.v).trim()), fnNames));
+          const vf = compile(parseTokens(lex(norm(b.v)), fnNames), ctxB);
+          const aAst = parseTokens(lex(norm(b.a)), fnNames);
+          if (aAst && aAst.t === 'cmp' && !aAst.ops.includes('=') && !aAst.ops.includes('~')) { base.push({ cond: compileCmp(aAst, ctxB), vf }); continue; }
+          const as = norm(b.a).split(',').map(t => compile(parseTokens(lex(t.trim()), fnNames)));
           if (as.length === res.params.length) base.push({ as, vf });
         } catch (e) { }
       }
@@ -1819,8 +1824,11 @@ function mkUF(body, params, name, base) {
     if (A.every(num)) {
       key = A.length === 1 ? A[0] : A.join(','); const v = memo.get(key); if (v !== undefined) return v;
       if (base && base.length) {
-        if (!bases) { bases = []; for (const b of base) { try { const as = b.as.map(f => f(S, [])), v = b.vf(S, []); if (as.every(num)) bases.push({ as, v }); } catch (e) { } } }
-        for (const b of bases) if (b.as.every((x, i) => Math.abs(x - A[i]) <= 1e-12 * Math.max(1, Math.abs(x)))) { memo.set(key, b.v); return b.v; }
+        if (!bases) { bases = []; for (const b of base) { if (b.cond) { bases.push(b); continue; } try { const as = b.as.map(f => f(S, [])); if (as.every(num)) bases.push({ as, vf: b.vf }); } catch (e) { } } }
+        for (const b of bases) {
+          const hit = b.cond ? b.cond(S, A) === true : b.as.every((x, i) => Math.abs(x - A[i]) <= 1e-12 * Math.max(1, Math.abs(x)));
+          if (hit) { let v; try { v = b.vf(S, A); } catch (e) { v = NaN; } memo.set(key, v); return v; }
+        }
       }
     }
     if (key !== null && ufDepth === 0 && !warming && A.length === 1 && Number.isInteger(A[0]) && Math.abs(A[0]) > 150 && Math.abs(A[0]) <= 1e6) {
