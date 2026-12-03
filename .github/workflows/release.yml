@@ -2,7 +2,7 @@ name: Build desktop apps
 on:
   push:
     branches: [main]
-    paths: ['src/**', 'electron/**', 'package.json', 'build.mjs', '.github/workflows/release.yml']
+    paths: ['src/**', 'brand/**', 'electron/**', 'package.json', 'build.mjs', '.github/workflows/release.yml']
   workflow_dispatch:
 permissions:
   contents: write

@@ -235,4 +235,4 @@ body.reverse .cb{background:#333;border-color:#555;color:#ddd}
 #settings .qrow .seg{margin:0}
 #settings .qrow .seg button{white-space:nowrap;padding:6px 14px;flex:0 0 auto}
 
-#brand .logo{display:block;flex:none}
+#brand .logo{display:block;flex:none;width:26px;height:26px;object-fit:contain}

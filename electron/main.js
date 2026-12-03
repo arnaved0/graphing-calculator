@@ -1,8 +1,9 @@
 const { app, BrowserWindow, Menu, shell } = require('electron');
 const path = require('path');
+const BRAND = require(path.join(__dirname, '..', 'brand', 'brand.json'));
 function createWindow() {
   const win = new BrowserWindow({
-    width: 1400, height: 900, minWidth: 700, minHeight: 500, title: 'de5mos',
+    width: 1400, height: 900, minWidth: 700, minHeight: 500, title: BRAND.tabTitle || BRAND.name,
     backgroundColor: '#ffffff', autoHideMenuBar: process.platform !== 'darwin',
     webPreferences: { contextIsolation: true, sandbox: true },
   });

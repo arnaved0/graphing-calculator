@@ -29,6 +29,21 @@ A Desmos-style graphing calculator built from scratch. It runs in the browser, w
 - **Functions:** trig, inverse and hyperbolic trig, logs with any base, nth roots, factorial, nCr, nPr, mod, gcd, lcm, round, floor, ceil, sign, abs, erf; statistics (mean, median, quartile, quantile, stdev, var, mad, cov, corr, spearman, total, length…); list operations (sort, shuffle, unique, join, random); distributions (normal, t, binomial, Poisson, uniform with `.pdf()` / `.cdf()`); geometry (distance, midpoint, polygon).
 - **Interface:** sliders with play, min/max/step; "add slider" suggestions; notes (start a row with `"`); drag to reorder; style menu (colour, line style, thickness, opacity, point style, labels); trace and points of interest (intercepts, extrema, intersections); draggable points; on-screen keypad; graph settings (grid, axes, labels, window, degrees/radians, projector mode); undo/redo; save/open graph files; autosave.
 
+## Branding (name, tab title, logo)
+
+Everything lives in the **`brand/`** folder:
+
+```json
+// brand/brand.json
+{
+  "name": "de5mos",        // header text and the small footer text
+  "tabTitle": "de5mos",    // browser tab / desktop window title ("<graph name> | <tabTitle>")
+  "logo": "logo.svg"       // a file in brand/: .png, .svg, .jpg, .webp, .gif or .ico
+}
+```
+
+To use your own logo, drop the image into `brand/` (a square PNG of 64×64 or larger looks best) and put its file name in `"logo"`. It is used both in the header and as the browser tab icon. Then rebuild (`npm run build`) or just push to GitHub: the site and desktop apps rebuild automatically.
+
 ## Develop
 
 ```bash
