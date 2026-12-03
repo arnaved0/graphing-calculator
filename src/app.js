@@ -989,8 +989,21 @@ function updateRow(r) {
     let bx = ex.querySelector('.base'); if (want) baseUI(r, res, ex); else if (bx) bx.remove(); }
   if (res.complexFn && !res.error) {
     if (ex.querySelector('.cview') && ex.querySelector('.cview').dataset.m !== state.mode) ex.querySelector('.cview').remove();
-    if (!ex.querySelector('.cview')) { const d = document.createElement('div'); d.className = 'cview'; d.dataset.m = state.mode; d.innerHTML = (state.mode === '3d' ? [['domain', 'Height |f|'], ['real', 'Height Re f'], ['imag', 'Height Im f'], ['phase', 'Height arg f']] : [['domain', 'Domain coloring'], ['phase', 'Phase'], ['modulus', 'Modulus'], ['real', 'Real'], ['imag', 'Imaginary'], ['grid', 'Grid map']]).map(([k, l]) => `<button data-k="${k}">${l}</button>`).join(''); ex.appendChild(d); d.querySelectorAll('button').forEach(b => b.onclick = () => { r.cview = b.dataset.k; updateRow(r); requestDraw(); commit(); }); }
-    ex.querySelectorAll('.cview button').forEach(b => b.classList.toggle('on', b.dataset.k === (r.cview || 'domain')));
+    // a small dropdown in the row picks how the complex function is shown
+    const opts = state.mode === '3d' ? [['domain', 'Height |f|'], ['real', 'Height Re f'], ['imag', 'Height Im f'], ['phase', 'Height arg f']] : [['domain', 'Domain coloring'], ['phase', 'Phase'], ['modulus', 'Modulus'], ['real', 'Real part'], ['imag', 'Imaginary part'], ['grid', 'Grid map']];
+    if (!ex.querySelector('.cview')) {
+      const d = document.createElement('div'); d.className = 'cview'; d.dataset.m = state.mode;
+      d.innerHTML = `<button class="cvbtn" aria-haspopup="listbox" aria-expanded="false" title="How to show this complex function"><span class="cvl"></span><svg width="9" height="6" viewBox="0 0 9 6"><path d="M1 1l3.5 3.5L8 1" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></button><div class="cvmenu" role="listbox" hidden>${opts.map(([k, l]) => `<button role="option" data-k="${k}"><i>✓</i>${l}</button>`).join('')}</div>`;
+      ex.appendChild(d);
+      const btn = d.querySelector('.cvbtn'), menu = d.querySelector('.cvmenu');
+      const close = () => { menu.hidden = true; btn.setAttribute('aria-expanded', 'false'); document.removeEventListener('pointerdown', outside, true); };
+      const outside = e => { if (!d.contains(e.target)) close(); };
+      btn.onclick = e => { e.stopPropagation(); const open = menu.hidden; if (open) { menu.hidden = false; btn.setAttribute('aria-expanded', 'true'); document.addEventListener('pointerdown', outside, true); } else close(); };
+      menu.querySelectorAll('button').forEach(b => b.onclick = e => { e.stopPropagation(); r.cview = b.dataset.k; close(); updateRow(r); requestDraw(); commit(); });
+    }
+    const cur = opts.find(o => o[0] === (r.cview || 'domain')) || opts[0];
+    ex.querySelector('.cview .cvl').textContent = cur[1];
+    ex.querySelectorAll('.cview .cvmenu button').forEach(b => b.classList.toggle('on', b.dataset.k === cur[0]));
   }
 }
 function domainUI(r, res, ex) {

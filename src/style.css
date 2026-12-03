@@ -120,9 +120,15 @@ body.editing .mqw{padding-right:96px}
 .reg{font:13px var(--ui);color:#555;display:grid;gap:3px}
 .reg h5{margin:4px 0 0;font:10px var(--ui);letter-spacing:.5px;color:#999;font-weight:normal}
 .reg .ps{display:flex;flex-wrap:wrap;gap:4px 14px;font:16px "Times New Roman",serif;color:#222}
-.cview{display:flex;flex-wrap:wrap;gap:4px}
-.cview button{border:1px solid #ccc;background:#fff;border-radius:12px;padding:2px 9px;font:12px var(--ui);color:#555}
-.cview button.on{background:#444;border-color:#444;color:#fff}
+.cview{position:relative;display:flex;justify-content:flex-end;margin-top:2px}
+.cview .cvbtn{display:inline-flex;align-items:center;gap:6px;border:1px solid #d6d6d6;background:#fafafa;border-radius:4px;padding:2px 7px 2px 8px;font:12px var(--ui);color:#555;cursor:pointer}
+.cview .cvbtn:hover{border-color:#aaa;color:#222}
+.cview .cvmenu{position:absolute;right:0;top:100%;margin-top:3px;z-index:30;background:#fff;border:1px solid #d0d0d0;border-radius:6px;box-shadow:0 4px 14px rgba(0,0,0,.15);padding:4px 0;min-width:150px}
+.cview .cvmenu button{display:flex;align-items:center;gap:6px;width:100%;border:0;background:none;text-align:left;padding:5px 12px 5px 8px;font:13px var(--ui);color:#333;cursor:pointer}
+.cview .cvmenu button:hover{background:#eef3fb}
+.cview .cvmenu button i{font-style:normal;width:12px;color:var(--blue);visibility:hidden}
+.cview .cvmenu button.on i{visibility:visible}
+.cview .cvmenu button.on{font-weight:600}
 .note textarea{width:100%;border:0;outline:none;resize:none;font:16px/1.4 var(--ui);color:#333;padding:0;background:transparent;overflow:hidden}
 .row.note{min-height:44px}.row.note .bd{padding-top:10px}.row.note .gut .ico{visibility:hidden}
 .row.table>.gut .ico{visibility:hidden}

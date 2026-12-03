@@ -133,6 +133,41 @@ const CF = {
   sec: a => cdiv(1, ccos(cmul(a, E.ANG))), csc: a => cdiv(1, csin(cmul(a, E.ANG))), cot: a => cdiv(ccos(cmul(a, E.ANG)), csin(cmul(a, E.ANG))),
   real: a => isC(a) ? a.re : a, imag: a => isC(a) ? a.im : 0, conj: a => isC(a) ? C(a.re, -a.im) : a, arg: carg, sign: a => isC(a) ? cdiv(a, cabs(a)) : Math.sign(a),
 };
+// complex Γ (Lanczos, g = 7) and Riemann ζ (Euler–Maclaurin, with the reflection formula for Re s < ½)
+const LZ = [0.99999999999980993, 676.5203681218851, -1259.1392167224028, 771.32342877765313, -176.61502916214059, 12.507343278686905, -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7];
+function cgamma(z) {
+  z = toC(z);
+  if (z.re < 0.5) return cdiv(Math.PI, cmul(csin(cmul(Math.PI, z)), cgamma(csub(1, z))));
+  const w = csub(z, 1); let x = LZ[0]; for (let i = 1; i < 9; i++) x = cadd(x, cdiv(LZ[i], cadd(w, i)));
+  const t = cadd(w, 7.5);
+  return cmul(cmul(Math.sqrt(2 * Math.PI), cmul(cpow(t, cadd(w, 0.5)), cexp(cmul(-1, t)))), x);
+}
+const BERN = [1 / 6, -1 / 30, 1 / 42, -1 / 30, 5 / 66, -691 / 2730, 7 / 6, -3617 / 510, 43867 / 798, -174611 / 330, 854513 / 138, -236364091 / 2730];
+function czeta(z) {
+  z = toC(z); const sr = z.re, si = z.im;
+  if (Math.abs(sr - 1) < 1e-12 && Math.abs(si) < 1e-12) return NaN; // pole
+  if (sr < -1) { // ζ(s) = 2^s π^{s−1} sin(πs/2) Γ(1−s) ζ(1−s)
+    if (si === 0 && sr < 0 && Number.isInteger(sr / 2)) return 0; // trivial zeros
+    const one = csub(1, z);
+    return cmul(cmul(cmul(cpow(2, z), cpow(Math.PI, csub(z, 1))), csin(cmul(Math.PI / 2, z))), cmul(cgamma(one), czeta(one)));
+  }
+  const N = Math.min(400, 12 + Math.ceil(Math.hypot(sr, si) / 2));
+  let re = 0, im = 0;
+  const npow = (n, ar, ai) => { const l = Math.log(n), m = Math.exp(ar * l); return [m * Math.cos(ai * l), m * Math.sin(ai * l)]; }; // n^(ar + i ai)
+  for (let n = 1; n < N; n++) { const [a, b] = npow(n, -sr, -si); re += a; im += b; }
+  const [p0r, p0i] = npow(N, -sr, -si); // N^{-s}
+  const q = cdiv(cmul(new Cx(p0r, p0i), N), csub(z, 1)); // N^{1−s}/(s−1)
+  let acc = C(re + p0r / 2 + toC(q).re, im + p0i / 2 + toC(q).im);
+  let rising = toC(z), fact = 2, Npow = cdiv(new Cx(p0r, p0i), N); // s, (2k)!, N^{-s-1}
+  for (let k = 1; k <= BERN.length; k++) {
+    const term = cmul(cmul(BERN[k - 1] / fact, rising), Npow);
+    acc = cadd(acc, term);
+    if (cabs(term) < 1e-16 * cabs(acc)) break;
+    rising = cmul(cmul(rising, cadd(z, 2 * k - 1)), cadd(z, 2 * k)); fact *= (2 * k + 1) * (2 * k + 2); Npow = cdiv(Npow, N * N);
+  }
+  return acc;
+}
+CF.zeta = czeta; CF.factorial = a => cgamma(cadd(a, 1)); CF.Gamma = cgamma;
 CF.sgn = CF.sign; CF.arsinh = CF.arcsinh; CF.arcosh = CF.arccosh; CF.artanh = CF.arctanh;
 // matrices
 const isM = v => v instanceof Mat;
@@ -355,7 +390,8 @@ def('angle', [2, 2], 'l', (a, b) => { const u = vecArr(a), v = vecArr(b); if (!u
 def('vector', [1, 2], 'l', (a, b) => { if (b === undefined) { b = a; a = a instanceof Pt && a.z !== undefined ? new Pt(0, 0, 0) : new Pt(0, 0); } return bc2((p, q) => (p instanceof Pt && q instanceof Pt) ? new Vec(p, q) : NaN, a, b); });
 def('transform', [1, 1], 'l', A => isM(A) && A.r === A.c && (A.r === 2 || A.r === 3) ? new Xform(A) : NaN);
 def('simplify expand factor', [1, 1], 'l', a => a);
-def('zeta', [1, 1], 's', s => { if (E.cas && E.cas.zeta) return E.cas.zeta(s); if (!(s > 1)) return NaN; let t = 0; for (let n = 1; n < 2e5; n++) t += Math.pow(n, -s); return t; });
+def('zeta', [1, 1], 's', s => { if (s > 1 && E.cas && E.cas.zeta) { const v = E.cas.zeta(s); if (Number.isFinite(v)) return v; } const v = czeta(s); return isC(v) ? (Math.abs(v.im) < 1e-12 * Math.max(1, Math.abs(v.re)) ? v.re : NaN) : v; });
+def('Gamma', [1, 1], 's', v => gamma(v));
 /* ======================= signals & systems ======================= */
 const TWO_PI = 2 * Math.PI;
 const perOf = x => { const p = x * A() / TWO_PI; return p - Math.floor(p); };
@@ -1051,6 +1087,7 @@ function parseTokens(T, userFns) {
       p = save;
     }
     if (userFns.has(t.v) && isOp('(')) { next(); return { t: 'call', n: t.v, args: args(), primes: t.primes || 0 }; }
+    if (FN[t.v] && GREEK.includes(t.v) && !(userFns.greekVars && userFns.greekVars.has(t.v)) && !t.primes && isOp('(')) { next(); return { t: 'fn', n: t.v, args: args(), paren: true }; }
     if (t.v === 'u' && userFns.stepU && !t.primes && isOp('(')) {
       const save = p; next(); const A = args();
       if (userFns.stepU === 3 && !(A.length === 1 && ['t', 'n', 'k', 'tau'].some(c => freeVars(A[0]).vars.has(c)) && !freeVars(A[0]).vars.has('v'))) { p = save; return { t: 'var', n: 'u' }; } if (A.length !== 1) throw new PErr('u(t) is the unit step: it takes 1 argument'); return { t: 'fn', n: 'step', args: A, paren: true }; }
@@ -1632,6 +1669,7 @@ function analyze(rows, opts = {}) {
     } catch (e) { res.error = e.message; }
   }
   fnNames.stepU = (E.mode === '2d' ? 2 : 3) * (!fnNames.has('u') && !rows.some(r => r.type === 'expr' && /^\s*u\s*=/.test(r.latex || '')));
+  fnNames.greekVars = new Set(); for (const r of rows) { const m = r.type === 'expr' && /^\s*\\(zeta|gamma|Gamma)\s*=/.exec(r.latex || ''); if (m) fnNames.greekVars.add(m[1]); }
   // ---------- parse ----------
   for (const row of exprRows) { const res = R(row.id); if (res.error || res.empty) continue; try { res.ast = liftLim(parseTokens(res.tokens, fnNames)); if (!res.ast) res.empty = true; } catch (e) { res.error = e.message; } }
   for (const row of rows) if (row.type === 'table') {
