@@ -427,10 +427,10 @@ function computePOIs(vis) {
   for (const it of sel) {
     const f = it.f, ys = new Float64Array(n + 1);
     for (let i = 0; i <= n; i++) ys[i] = f(x0 + i * dx);
-    for (let i = 0; i < n; i++) { const a = ys[i], b = ys[i + 1]; if (!isFinite(a) || !isFinite(b)) continue; if (a === 0) push(x0 + i * dx, 0); else if (a * b < 0 && smooth(a, b)) { const r = bisect(f, x0 + i * dx, x0 + (i + 1) * dx); if (Math.abs(f(r)) < 1e-6) push(r, 0); } }
+    for (let i = 0; i < n; i++) { const a = ys[i], b = ys[i + 1]; if (!isFinite(a) || !isFinite(b)) continue; if (a === 0) { const pv = i > 0 ? ys[i - 1] : NaN; if (pv !== 0 && b !== 0 && isFinite(pv)) push(x0 + i * dx, 0); } else if (a * b < 0 && smooth(a, b)) { const r = bisect(f, x0 + i * dx, x0 + (i + 1) * dx); if (Math.abs(f(r)) < 1e-6) push(r, 0); } }
     for (let i = 1; i < n; i++) {
       const a = ys[i - 1], b = ys[i], c = ys[i + 1]; if (!isFinite(a) || !isFinite(b) || !isFinite(c)) continue;
-      const isMax = b > a && b >= c, isMin = b < a && b <= c; if (!(isMax || isMin) || !smooth(a, b) || !smooth(b, c)) continue;
+      const isMax = b > a && b > c, isMin = b < a && b < c; if (!(isMax || isMin) || !smooth(a, b) || !smooth(b, c)) continue;
       let lo = x0 + (i - 1) * dx, hi = x0 + (i + 1) * dx; const gr = (Math.sqrt(5) - 1) / 2, sg = isMax ? -1 : 1;
       for (let k = 0; k < 70; k++) { const m1 = hi - gr * (hi - lo), m2 = lo + gr * (hi - lo); if (sg * f(m1) < sg * f(m2)) hi = m2; else lo = m1; }
       const xm = (lo + hi) / 2, fm = f(xm); if (Math.abs(fm - b) * V.ky < 3) push(xm, fm);
