@@ -72,6 +72,13 @@ const nums = a => flat(a).filter(v => typeof v === 'number');
 function bc1(f, a) { if (isArr(a)) return a.map(v => bc1(f, v)); return typeof a === 'number' ? f(a) : NaN; }
 function bc2(f, a, b) {
   const aa = isArr(a), bb = isArr(b);
+  if (aa !== bb && NUMOP) { // list ∘ number: fast loop for plain arithmetic
+    const nf = NUMOP.get(f);
+    if (nf) {
+      if (aa && typeof b === 'number') { const n = a.length, r = new Array(n); for (let i = 0; i < n; i++) { const x = a[i]; r[i] = typeof x === 'number' ? nf(x, b) : bc2(f, x, b); } return r; }
+      if (bb && typeof a === 'number') { const n = b.length, r = new Array(n); for (let i = 0; i < n; i++) { const y = b[i]; r[i] = typeof y === 'number' ? nf(a, y) : bc2(f, a, y); } return r; }
+    }
+  }
   if (aa || bb) {
     if (!aa) return b.map(v => bc2(f, a, v));
     if (!bb) return a.map(v => bc2(f, v, b));
@@ -158,7 +165,9 @@ const MUL = (a, b) => {
   if (a instanceof Pt && b instanceof Pt) return NaN;
   return NaN;
 };
+let NUMOP = null;
 const DIV = (a, b) => num(a) && num(b) ? a / b : (sc(a) && sc(b)) ? cdiv(a, b) : (a instanceof Pt && num(b)) ? ptop(x => x / b, a, a) : (isM(a) && sc(b)) ? mmap(a, x => cdiv(x, b)) : NaN;
+NUMOP = new Map([[ADD, (x, y) => x + y], [SUB, (x, y) => x - y], [MUL, (x, y) => x * y], [DIV, (x, y) => x / y]]);
 const POW = (a, b) => {
   if (num(a) && num(b)) { const r = pw(a, b); return (Number.isNaN(r) && E.complex && isFinite(a) && isFinite(b)) ? cpow(a, b) : r; }
   if (sc(a) && sc(b)) return cpow(a, b);
@@ -439,22 +448,25 @@ function spectrum(g, a, d, N, P, sign) {
     const u = f - k; return Cn(yr[k] * (1 - u) + yr[k + 1] * u, yi[k] * (1 - u) + yi[k + 1] * u);
   };
 }
-function cachedBy(build) { let key = null, val = null; return (g, ...rest) => { const k = sigOf(g); if (k !== key) { key = k; val = build(g, ...rest); } return val; }; }
+// A transform's input that names a user function or uses only constants/variables can only change
+// on re-analysis, so it is keyed by the analysis generation instead of being re-sampled per call.
+const argKeyer = (n, i, ctx) => { const a = n.args[i]; if (a.t === 'fref' || ![...freeVars(a).vars].some(v => v !== xfVar(n, i) && ctx && ctx.P.has(v))) return () => E.gen; return f => sigOf(f); };
+function cachedBy(build, keyer) { let key = null, val = null; return (g, ...rest) => { const k = keyer ? keyer(g) : sigOf(g); if (k !== key) { key = k; val = build(g, ...rest); } return val; }; }
 XFH.fourier = (n, ctx) => {
   const g = fnArg(n, 0, ctx), w = compile(n.args[1], ctx), T = 32, N = 8192;
-  const get = cachedBy(f => spectrum(f, -T, 2 * T / N, N, 32768, -1));
+  const get = cachedBy(f => spectrum(f, -T, 2 * T / N, N, 32768, -1), argKeyer(n, 0, ctx));
   return (S, A) => { const X = get(g(S, A)); return bc1g(v => num(v) ? X(v) : NaN, w(S, A)); };
 };
 XFH.ifourier = (n, ctx) => {
   const g = fnArg(n, 0, ctx), t = compile(n.args[1], ctx), W = 256, N = 8192;
-  const get = cachedBy(f => { const s = spectrum(f, -W, 2 * W / N, N, 32768, 1); return v => cdiv(s(v), 2 * Math.PI); });
+  const get = cachedBy(f => { const s = spectrum(f, -W, 2 * W / N, N, 32768, 1); return v => cdiv(s(v), 2 * Math.PI); }, argKeyer(n, 0, ctx));
   return (S, A) => { const x = get(g(S, A)); return bc1g(v => num(v) ? x(v) : NaN, t(S, A)); };
 };
 XFH.conv = (n, ctx) => {
   const g1 = fnArg(n, 0, ctx), g2 = fnArg(n, 1, ctx), t = compile(n.args[2], ctx), T = 16, N = 4096, P = 8192, d = 2 * T / N;
-  let key = null, yr = null, yi = null;
+  let key = null, yr = null, yi = null; const k1 = argKeyer(n, 0, ctx), k2 = argKeyer(n, 1, ctx);
   return (S, A) => {
-    const f = g1(S, A), h = g2(S, A), k = sigOf(f) + '|' + sigOf(h);
+    const f = g1(S, A), h = g2(S, A), k = k1(f) + '|' + k2(h);
     if (k !== key) {
       key = k; const ar = new Float64Array(P), ai = new Float64Array(P), br = new Float64Array(P), bi = new Float64Array(P);
       for (let m = 0; m < N; m++) { const u = -T + m * d, p = cplxOf(f(u)), q = cplxOf(h(u)); if (isFinite(p.re) && isFinite(p.im)) { ar[m] = p.re; ai[m] = p.im; } if (isFinite(q.re) && isFinite(q.im)) { br[m] = q.re; bi[m] = q.im; } }
@@ -677,7 +689,7 @@ function lapModel(info, S2, A2, f) {
     return { ev, tex: tex || '0', terms: F };
   }
   // numeric: composite Simpson on [0, 40]
-  const M = 1200, h = 40 / M, w = new Float64Array(M + 1), fr = new Float64Array(M + 1), fi = new Float64Array(M + 1);
+  const M = 600, h = 40 / M, w = new Float64Array(M + 1), fr = new Float64Array(M + 1), fi = new Float64Array(M + 1);
   for (let k = 0; k <= M; k++) { const c = cplxOf(f(k * h)); fr[k] = isFinite(c.re) ? c.re : 0; fi[k] = isFinite(c.im) ? c.im : 0; w[k] = (k === 0 || k === M ? 1 : k % 2 ? 4 : 2) * h / 3; }
   const ev = s => {
     if (!sc(s)) return NaN; const z = toC(s);
@@ -689,10 +701,10 @@ function lapModel(info, S2, A2, f) {
   return { ev, tex: null, terms: null };
 }
 XFH.laplace = (n, ctx) => {
-  const g = fnArg(n, 0, ctx), sv = compile(n.args[1], ctx), info = argAst(n, 0, ctx);
+  const g = fnArg(n, 0, ctx), sv = compile(n.args[1], ctx), info = argAst(n, 0, ctx), keyer = argKeyer(n, 0, ctx);
   let key = null, model = null;
   return (S2, A2) => {
-    const f = g(S2, A2), k = sigOf(f);
+    const f = g(S2, A2), k = keyer(f);
     if (k !== key || !model) { key = k; model = info ? lapModel(info, S2, A2, f) : lapModel({ node: null, ev: () => null }, S2, A2, f); }
     return bc1g(model.ev, sv(S2, A2));
   };
@@ -706,10 +718,10 @@ E.laplaceTex = (node, params) => { // latex of F(s) for a row whose expression i
 };
 // s-domain systems
 function sysModel(n, ctx) { // → (S, A) => { H(s), rat|null }
-  const g = fnArg(n, 0, ctx), info = argAst(n, 0, ctx);
+  const g = fnArg(n, 0, ctx), info = argAst(n, 0, ctx), keyer = argKeyer(n, 0, ctx);
   let key = null, rat = null;
   return (S2, A2) => {
-    const f = g(S2, A2), k = sigOf(z => f(C(0.1 * z, z)));
+    const f = g(S2, A2), k = keyer(z => f(C(0.1 * z, z)));
     if (k !== key) {
       key = k; rat = null;
       try {
@@ -1239,7 +1251,25 @@ function gl(f, a, b, m) {
 }
 const mkCtx = () => ({ P: new Map(), n: 0 });
 const bind = (ctx, v) => { const c = { P: new Map(ctx.P), n: ctx.n + 1 }; c.P.set(v, ctx.n); return [c, ctx.n]; };
+// Sub-expressions that depend on nothing but constants and defined variables are evaluated once
+// per analysis (variables only change on re-analysis), e.g. [1...50], f^{(3)}(0), ∫_0^1 g dt.
+const FOLD_T = new Set(['bin', 'fn', 'call', 'range', 'list', 'sum', 'integral', 'lim', 'abs', 'fact', 'neg', 'group', 'index', 'tuple', 'method', 'member']);
+const constCache = new WeakMap();
+function nodeSize(n, cap = 4) { let k = 0; const w = m => { if (!m || typeof m !== 'object' || k > cap) return; k++; children(m).forEach(w); }; w(n); return k; }
+function isConstNode(n, ctx) {
+  let c = constCache.get(n);
+  if (c === undefined) { const fv = freeVars(n); c = [...fv.vars].filter(v => !CONSTS.has(v)); c = c.some(v => RESERVED.has(v)) ? null : c; constCache.set(n, c); }
+  return c !== null && !c.some(v => ctx.P.has(v));
+}
 function compile(n, ctx = mkCtx()) {
+  if (FOLD_T.has(n.t) && n.t !== 'group' && (n.t === 'range' || n.t === 'sum' || n.t === 'integral' || n.t === 'call' || nodeSize(n) > 3) && isConstNode(n, ctx) && !hasRandom(n)) {
+    const f = compileRaw(n, ctx); let done = false, v;
+    return (S, A) => { if (!done) { v = f(S, A); done = true; } return v; };
+  }
+  return compileRaw(n, ctx);
+}
+function hasRandom(n) { let r = false; const w = m => { if (!m || typeof m !== 'object' || r) return; if (m.t === 'fn' && (m.n === 'random' || m.n === 'shuffle')) r = true; children(m).forEach(w); }; w(n); return r; }
+function compileRaw(n, ctx = mkCtx()) {
   switch (n.t) {
     case 'num': { const v = n.v; return () => v; }
     case 'angk': return () => E.ANG;
@@ -1291,9 +1321,13 @@ function compile(n, ctx = mkCtx()) {
     case 'call': {
       const as = n.args.map(c => compile(c, ctx));
       if (n.ord) {
-        const of = compile(n.ord, ctx), nm = n.n;
+        const of = compile(n.ord, ctx), nm = n.n, byOrd = [];
         return (S, A) => {
           const k = of(S, A); if (!num(k) || k < 0 || k > 60) return NaN; const kk = Math.round(k);
+          if (as.length === 1) { // f^{(k)}(a) at a constant point (Taylor sums) is looked up, not recomputed
+            const x = as[0](S, A);
+            if (typeof x === 'number') { let m = byOrd[kk]; if (!m) m = byOrd[kk] = new Map(); let v = m.get(x); if (v === undefined) { const key = nm + "'".repeat(kk); if (!UF[key]) { if (!DEFS[nm]) return NaN; try { UF[key] = mkUF(derivBody(nm, kk), DEFS[nm].params); } catch (e) { return NaN; } } v = UF[key](S, [x]); if (m.size > 20000) m.clear(); m.set(x, v); } return v; }
+          }
           const key = nm + "'".repeat(kk);
           if (!UF[key]) { if (!DEFS[nm]) return NaN; try { UF[key] = mkUF(derivBody(nm, kk), DEFS[nm].params); } catch (e) { return NaN; } }
           return UF[key](S, as.map(c => c(S, A)));
@@ -1401,9 +1435,23 @@ function compile(n, ctx = mkCtx()) {
         return compile({ t: 'integral', v: '__t', lo: N(0), hi: { t: 'var', n: n.v }, body: subst(n.body, new Map([[n.v, { t: 'var', n: '__t' }]])) }, ctx);
       }
       const lo = compile(n.lo, ctx), hi = compile(n.hi, ctx), [c2, idx] = bind(ctx, n.v), body = compile(n.body, c2);
+      // integrand that depends only on its own variable and constants: neighbouring upper limits (a curve
+      // y = ∫_a^x g dt sampled left to right) reuse the last value plus a short Gauss–Legendre step
+      const simple = [...freeVars(n.body).vars].every(v => v === n.v || CONSTS.has(v) || (!RESERVED.has(v) && !ctx.P.has(v)));
+      let pl = NaN, ph = NaN, pv = NaN;
       return (S, A) => {
         const L = lo(S, A), H = hi(S, A), A2 = A ? A.slice() : [];
-        return bc2((l, h) => integrate(t => { A2[idx] = t; const v = body(S, A2); return typeof v === 'number' ? v : NaN; }, l, h), L, H);
+        const g = t => { A2[idx] = t; const v = body(S, A2); return typeof v === 'number' ? v : NaN; };
+        return bc2((l, h) => {
+          if (simple && num(l) && num(h) && isFinite(l) && isFinite(h)) {
+            if (l === pl && Number.isFinite(pv) && Math.abs(h - ph) <= 0.05 * Math.max(1e-6, Math.abs(h - l)) && Math.abs(h - ph) < 0.25) {
+              const inc = gl(g, ph, h, 1);
+              if (Number.isFinite(inc)) { pv += inc; ph = h; return pv; }
+            }
+            const v = integrate(g, l, h); pl = l; ph = h; pv = v; return v;
+          }
+          return integrate(g, l, h);
+        }, L, H);
       };
     }
     case 'sum': {
@@ -1547,6 +1595,7 @@ const isV = (n, name) => n && n.t === 'var' && n.n === name;
 const dispName = n => (n === 'theta' ? 'θ' : GREEK.includes(n) ? n : n.replace(/_(.*)$/, '₍$1₎').replace(/₍(.*)₎/, (m, s) => '_' + s));
 
 function analyze(rows, opts = {}) {
+  E.gen = (E.gen || 0) + 1;
   E.mode = opts.mode || '2d'; E.complex = opts.complex !== false;
   const userZ = rows.some(r => r.type === 'expr' && /^\s*z\s*=/.test(r.latex || '') && E.mode === '2d');
   RESERVED.clear(); ['x', 'y', 't', 'theta', 'r'].forEach(v => RESERVED.add(v));
@@ -1767,6 +1816,7 @@ function analyze(rows, opts = {}) {
     if (res.error || res.empty) continue;
     try { (E.mode === '3d' ? classify3D : classify)(row, res, items, { varDefs, setMissing, missingIn, evalVar }); }
     catch (e) { res.error = e instanceof PErr ? e.message : String(e.message || e); }
+    try { res.deps = [...depsOfNode(res.kind === 'fndef' ? res.body : res.ast, res.kind === 'fndef' ? new Set(res.params) : undefined)]; } catch (e) { res.deps = []; }
     if (!res.error && E.cas) {
       try { const sy = symbolicOf(res, varDefs); if (sy) res.sym = sy; } catch (e) { }
       try { const node = rowExpr(res), lt = node && node.t === 'fn' && node.n === 'laplace' && E.laplaceTex(node, res.kind === 'fndef' ? res.params : []); if (lt && res.kind === 'fndef') res.sym = lt; else if (lt && node.args[1].t === 'var' && node.args[1].n === 's') res.sym = lt; } catch (e) { }
@@ -1800,7 +1850,9 @@ function analyze(rows, opts = {}) {
 // with any function they call, and warm their memo bottom-up so deep integer recursion doesn't
 // overflow the stack.
 let ufDepth = 0;
+function isHeavy(body) { let k = 0, h = false; const w = m => { if (!m || typeof m !== 'object' || h) return; k++; if (k > 40 || ['sum', 'integral', 'lim', 'deriv', 'nd', 'call', 'fref'].includes(m.t) || (m.t === 'fn' && XF[m.n])) h = true; children(m).forEach(w); }; w(body); return h || k > 40; }
 const UF_MAX_DEPTH = 1000;
+let curLimit = UF_MAX_DEPTH, hitLimit = false;
 function isRecursive(name) {
   const seen = new Set(), stack = [name];
   while (stack.length) {
@@ -1813,12 +1865,21 @@ function mkUF(body, params, name, base) {
   const ctx = mkCtx(); params.forEach((p, i) => ctx.P.set(p, i)); ctx.n = params.length;
   const f = compile(body, ctx);
   const call = (S, A) => {
-    if (ufDepth >= UF_MAX_DEPTH) return NaN;
+    if (ufDepth >= curLimit) { hitLimit = true; return NaN; }
     ufDepth++;
     try { return f(S, A); } catch (e) { if (e instanceof RangeError) return NaN; throw e; } finally { ufDepth--; }
   };
-  if (!name || !isRecursive(name)) return call;
-  const memo = new Map(); let warming = false, bases = null;
+  if (!name || !isRecursive(name)) {
+    if (!isHeavy(body)) return call;
+    const memo = new Map();
+    return (S, A) => {
+      if (A.length === 1 ? typeof A[0] !== 'number' : !A.every(num)) return call(S, A);
+      const key = A.length === 1 ? A[0] : A.join(','); let v = memo.get(key);
+      if (v === undefined) { v = call(S, A); if (memo.size > 50000) memo.clear(); memo.set(key, v); }
+      return v;
+    };
+  }
+  const memo = new Map(); let warming = false, bases = null, fails = 0, limit = UF_MAX_DEPTH;
   const mcall = (S, A) => {
     let key = null;
     if (A.every(num)) {
@@ -1831,12 +1892,14 @@ function mkUF(body, params, name, base) {
         }
       }
     }
-    if (key !== null && ufDepth === 0 && !warming && A.length === 1 && Number.isInteger(A[0]) && Math.abs(A[0]) > 150 && Math.abs(A[0]) <= 1e6) {
+    if (key !== null && ufDepth === 0 && !warming && A.length === 1 && Math.abs(A[0]) > 60 && Math.abs(A[0]) <= 1e6) {
       // fill the memo in steps so each evaluation only recurses a little
       warming = true; const n = A[0], sg = Math.sign(n);
-      try { for (let k = n % 100; Math.abs(k) < Math.abs(n); k += 100 * sg) mcall(S, [k]); } finally { warming = false; }
+      try { for (let k = n - sg * 50 * Math.floor(Math.abs(n) / 50); Math.abs(k) < Math.abs(n) - 1e-9; k += 50 * sg) mcall(S, [k]); } finally { warming = false; }
     }
-    const v = call(S, A);
+    const top = ufDepth === 0, saved = curLimit;
+    if (top) curLimit = limit;
+    let v; try { v = call(S, A); } finally { if (top) { if (hitLimit) { hitLimit = false; if (++fails > 12) limit = 60; } curLimit = saved; } }
     if (key !== null) { if (memo.size > 200000) memo.clear(); memo.set(key, v); }
     return v;
   };
@@ -1856,11 +1919,13 @@ function hasJumpFn(n, d = 0) { if (!n || typeof n !== 'object' || d > 30) return
 const SIG_PARAMS = new Set(['t', 'n', 'k', 'omega', 'w', 's', 'tau']);
 const used = n => new Set([...freeVars(n).vars].filter(v => RESERVED.has(v)));
 const onlyUses = (n, allowed) => { for (const v of used(n)) if (!allowed.includes(v)) return false; return true; };
-function splitList(f, probes) { // f returns value; returns array of scalar functions
+function splitList(f0, probes) { // f returns value; returns array of scalar functions
+  const cache = new Map(); let lx = NaN, lv;
+  const f = x => { if (x === lx) return lv; let v = cache.get(x); if (v === undefined) { v = f0(x); if (isArr(v)) { if (cache.size > 40000) cache.clear(); cache.set(x, v); } } lx = x; lv = v; return v; };
   let len = 0;
   for (const pr of probes) { try { const v = f(pr); if (isArr(v)) len = Math.max(len, v.length); } catch (e) { } }
   const re = v => typeof v === 'number' ? v : (isC(v) && Math.abs(v.im) <= 1e-9 * Math.max(1, Math.abs(v.re))) ? v.re : NaN;
-  if (!len) return [x => re(f(x))];
+  if (!len) return [x => re(f0(x))];
   const out = [];
   for (let i = 0; i < Math.min(len, 100); i++) out.push(x => { const v = f(x); return isArr(v) ? re(v[i]) : re(v); });
   return out;
@@ -1984,8 +2049,9 @@ function classify3D(row, res, items, env) {
       if (isV(l, 'r') && onlyUses(r, ['theta', 'z'])) { const f = compile(r); add({ type: '3d', g: { type: 'paramSurface', u: [0, 2 * Math.PI], v: [-10, 10], cyl: true, f: (th, z) => { S.theta = th / E.ANG; S.z = z; const p = f(S, []); return num(p) ? [p * Math.cos(th), p * Math.sin(th), z] : [NaN, NaN, NaN]; } } }); res.coord = 'cylindrical'; return; }
       if (isV(l, 'z') && onlyUses(r, ['r', 'theta']) && used(r).size) { const f = compile(r); add({ type: '3d', g: { type: 'paramSurface', u: [0, 10], v: [0, 2 * Math.PI], f: (rr, th) => { S.r = rr; S.theta = th / E.ANG; const p = f(S, []); return num(p) ? [rr * Math.cos(th), rr * Math.sin(th), p] : [NaN, NaN, NaN]; } } }); res.coord = 'cylindrical'; return; }
     }
-    const fl = compile(L), fr = compile(Rr);
-    add({ type: '3d', g: { type: 'implicit', g: (x, y, z) => { sph(x, y, z); const p = fl(S, []), q = fr(S, []); return num(p) && num(q) ? p - q : NaN; } } });
+    const fl = compile(L), fr = compile(Rr), uu = new Set([...used(L), ...used(Rr)]);
+    const polar = uu.has('r') || uu.has('rho') || uu.has('theta') || uu.has('phi');
+    add({ type: '3d', g: { type: 'implicit', g: (x, y, z) => { if (polar) sph(x, y, z); else { S.x = x; S.y = y; S.z = z; } const p = fl(S, []), q = fr(S, []); return typeof p === 'number' && typeof q === 'number' ? p - q : NaN; } } });
     return;
   }
   if (a.t === 'tuple' && a.items.length === 3) {

@@ -7,6 +7,8 @@ A Desmos-style graphing calculator built from scratch. It runs in the browser, w
 
 ## Features
 
+**New in v2.5:** speed. Constant parts of expressions are evaluated once, expensive and recursive functions remember results, nth-derivative lookups are cached, ∫ₐˣ curves are built incrementally, list broadcasts are shared across their curves, transforms only resample when their input changes, curves skip work off-screen, and every graph's geometry is cached per view. Domain colouring and implicit 3D surfaces draw a quick preview and sharpen in the background, 3D surfaces are only rebuilt when their inputs change, and implicit 3D surfaces build 2–5× faster.
+
 **New in v2.4:** recursive functions — a function can call itself or another function that calls it back, e.g. f(n) = n·f(n−1) with its base case f(0) = 1 typed in the small boxes under the row (or inside the definition: f(n) = {n=0: 1, n·f(n−1)}). Results are memoised so deep or branching recursion stays fast; functions of n are graphed as stem plots and functions of x as curves.
 
 **New in v2.3:** signals & systems for electrical engineering — unit step `u(t)`, `rect`, `tri`, `sinc`, `ramp`, `square`, `sawtooth`, `triangle`; `j` as the imaginary unit, `cis(θ)` and `phasor(V)` arrows; `x(t)=…` signals and `x(n)=…` stem plots; `fourier(x, ω)`, `ifourier(X, t)`, `conv(f, g, t)` and `fft`/`ifft` of lists; `laplace(f, s)` with an exact F(s) (polynomials, exponentials, sin/cos/sinh/cosh, steps, ramps, rect, tri and time shifts) drawn over the s-plane in 2D and 3D; `polezero(H)`, `poles(H)`, `zeros(H)`, `bodemag(H, ω)`, `bodephase(H, ω)` and `nyquist(H)`. Eight new examples cover each of these.

@@ -130,7 +130,7 @@ function drawGrid() {
 }
 
 /* ---------- sampling ---------- */
-function sampleExplicit(f, u0, u1, n, k, join) {
+function sampleExplicit(f, u0, u1, n, k, join, lo = -Infinity, hi = Infinity) {
   const out = []; let cur = null, pu = NaN, pv = NaN;
   const du = (u1 - u0) / n;
   const finish = () => { if (cur && cur.length >= 2) out.push(cur); cur = null; };
@@ -143,9 +143,9 @@ function sampleExplicit(f, u0, u1, n, k, join) {
     if (!cur) {
       cur = [];
       if (i > 0 && !Number.isFinite(pv)) { let a = pu, b = u, fb = v; for (let j = 0; j < 30; j++) { const m = (a + b) / 2, fm = f(m); if (Number.isFinite(fm)) { b = m; fb = fm; } else a = m; } cur.push(b, fb); }
-    } else if (Math.abs(v - pv) * k > 4) {
+    } else if (Math.abs(v - pv) * k > 4 && !((v > hi && pv > hi) || (v < lo && pv < lo))) {
       let a = pu, b = u, fa = pv, fb = v, brk = false;
-      for (let j = 0; j < 44; j++) { const m = (a + b) / 2, fm = f(m); if (!Number.isFinite(fm)) { brk = true; break; } if (Math.abs(fm - fa) > Math.abs(fb - fm)) { b = m; fb = fm; } else { a = m; fa = fm; } }
+      for (let j = 0; j < 26; j++) { const m = (a + b) / 2, fm = f(m); if (!Number.isFinite(fm)) { brk = true; break; } if (Math.abs(fm - fa) > Math.abs(fb - fm)) { b = m; fb = fm; } else { a = m; fa = fm; } }
       if (brk || Math.abs(fb - fa) * k > 2) { cur.push(a, fa); if (join && !brk && Math.abs(fa) < 1e6 && Math.abs(fb) < 1e6) cur.push(b, fb); else { finish(); cur = [b, fb]; } }
     }
     cur.push(u, v); pu = u; pv = v;
@@ -162,6 +162,30 @@ function sampleCurve(fx, fy, t0, t1, n) {
     cur.push(x, y); px = x; py = y;
   }
   if (cur.length >= 4) out.push(cur);
+  return out;
+}
+// join marching-squares segments into polylines so the canvas strokes a few long paths, not thousands
+function chainSegs(segs) {
+  const n = segs.length / 4, q = v => Math.round(v * 8), key = (x, y) => q(x) * 1e6 + q(y);
+  const ends = new Map(), used = new Uint8Array(n);
+  const addEnd = (k, i) => { const a = ends.get(k); if (a) a.push(i); else ends.set(k, [i]); };
+  for (let i = 0; i < n; i++) { addEnd(key(segs[4 * i], segs[4 * i + 1]), i); addEnd(key(segs[4 * i + 2], segs[4 * i + 3]), i); }
+  const next = (x, y) => { const a = ends.get(key(x, y)); if (!a) return -1; for (const i of a) if (!used[i]) return i; return -1; };
+  const out = [];
+  for (let s0 = 0; s0 < n; s0++) {
+    if (used[s0]) continue; used[s0] = 1;
+    const fwd = [segs[4 * s0], segs[4 * s0 + 1], segs[4 * s0 + 2], segs[4 * s0 + 3]];
+    for (let dir = 0; dir < 2; dir++) {
+      const line = dir ? [] : fwd; let x = dir ? fwd[0] : fwd[fwd.length - 2], y = dir ? fwd[1] : fwd[fwd.length - 1];
+      for (;;) {
+        const i = next(x, y); if (i < 0) break; used[i] = 1;
+        const ax = segs[4 * i], ay = segs[4 * i + 1], bx = segs[4 * i + 2], by = segs[4 * i + 3];
+        const same = q(ax) === q(x) && q(ay) === q(y); x = same ? bx : ax; y = same ? by : ay; line.push(x, y);
+      }
+      if (dir) { const back = []; for (let k = line.length - 2; k >= 0; k -= 2) back.push(line[k], line[k + 1]); fwd.unshift(...back); }
+    }
+    out.push(fwd);
+  }
   return out;
 }
 function marching(g, cell) {
@@ -203,26 +227,58 @@ let trace = null, pois = [], hoverPoi = null, pinnedPoi = null;
 const off = document.createElement('canvas'), offc = off.getContext('2d');
 let lastInteract = 0, sharpTimer = null;
 const interacting = () => performance.now() - lastInteract < 160;
-function noteInteract() { lastInteract = performance.now(); clearTimeout(sharpTimer); sharpTimer = setTimeout(() => { if (items.some(i => i.type === 'domain' && visible(i))) requestDraw(); }, 180); }
-function drawDomain(it) {
-  const mode = it.row.cview || 'domain', cell = interacting() ? 6 : 2, w = Math.ceil(W / cell), h = Math.ceil(H / cell);
-  if (mode === 'grid') return drawGridMap(it);
-  off.width = w; off.height = h; const img = offc.createImageData(w, h), d = img.data;
-  for (let j = 0; j < h; j++) {
+function noteInteract() { lastInteract = performance.now(); clearTimeout(sharpTimer); sharpTimer = setTimeout(() => { if (state.mode === '3d' || items.some(i => (i.type === 'domain' || i.type === 'implicit' || i.type === 'ineq') && visible(i))) requestDraw(); }, 180); }
+// Domain colouring is drawn from a per-item image cache: a coarse image right away (sized so it takes
+// ~20 ms), then a sharp one built in small time slices while the page stays responsive.
+function domainPixels(it, mode, cell, cv, j0, j1) {
+  const w = cv.width, h = cv.height, c2 = cv.getContext('2d'), img = c2.createImageData(w, j1 - j0), d = img.data;
+  for (let j = j0; j < j1; j++) {
     const im = my((j + .5) * cell);
     for (let i = 0; i < w; i++) {
-      const re = mx((i + .5) * cell); let v = it.f(re, im);
+      const re = mx((i + .5) * cell), v = it.f(re, im);
       const vr = typeof v === 'number' ? v : E.isC(v) ? v.re : NaN, vi = typeof v === 'number' ? 0 : E.isC(v) ? v.im : NaN;
-      const k = (j * w + i) * 4; if (!isFinite(vr) || !isFinite(vi)) { d[k + 3] = 0; continue; }
-      let rgb;
-      const m = Math.hypot(vr, vi), lm = Math.log2(m || 1e-300), band = lm - Math.floor(lm);
-      if (mode === 'domain' || mode === 'phase') { const h0 = (Math.atan2(vi, vr) / (2 * Math.PI) + 1) % 1; const l = mode === 'phase' ? 0.5 : 0.42 + 0.16 * band; rgb = hsl2rgb(h0, 0.85, l); }
-      else if (mode === 'modulus') { const g = 70 + 150 * band + (m < 1 ? 0 : 20); rgb = [g, g, g]; }
-      else { const val = mode === 'real' ? vr : vi, t = Math.tanh(val / 3), lines = Math.abs(val - Math.round(val)) < 0.04 ? 0.6 : 1; rgb = t >= 0 ? [255 * lines, 255 * (1 - t) * lines, 255 * (1 - t) * lines] : [255 * (1 + t) * lines, 255 * (1 + t) * lines, 255 * lines]; }
-      d[k] = rgb[0]; d[k + 1] = rgb[1]; d[k + 2] = rgb[2]; d[k + 3] = 235;
+      const k = ((j - j0) * w + i) * 4; if (!isFinite(vr) || !isFinite(vi)) { d[k + 3] = 0; continue; }
+      let r, g, b;
+      if (mode === 'domain' || mode === 'phase') {
+        let h0 = Math.atan2(vi, vr) / (2 * Math.PI); if (h0 < 0) h0 += 1;
+        let l = 0.5; if (mode === 'domain') { const lm = Math.log2(Math.hypot(vr, vi) || 1e-300); l = 0.42 + 0.16 * (lm - Math.floor(lm)); }
+        const a = 0.85 * Math.min(l, 1 - l), f = n => { const kk = (n + h0 * 12) % 12; return 255 * (l - a * Math.max(-1, Math.min(kk - 3, 9 - kk, 1))); };
+        r = f(0); g = f(8); b = f(4);
+      } else if (mode === 'modulus') { const m = Math.hypot(vr, vi), lm = Math.log2(m || 1e-300); r = g = b = 70 + 150 * (lm - Math.floor(lm)) + (m < 1 ? 0 : 20); }
+      else { const val = mode === 'real' ? vr : vi, t = Math.tanh(val / 3), lines = Math.abs(val - Math.round(val)) < 0.04 ? 0.6 : 1; if (t >= 0) { r = 255 * lines; g = b = 255 * (1 - t) * lines; } else { r = g = 255 * (1 + t) * lines; b = 255 * lines; } }
+      d[k] = r; d[k + 1] = g; d[k + 2] = b; d[k + 3] = 235;
     }
   }
-  offc.putImageData(img, 0, 0); ctx.imageSmoothingEnabled = true; ctx.drawImage(off, 0, 0, w * cell, h * cell);
+  c2.putImageData(img, 0, j0);
+}
+function drawDomain(it) {
+  const mode = it.row.cview || 'domain';
+  if (mode === 'grid') return drawGridMap(it);
+  const key = `${V.cx},${V.cy},${V.kx},${V.ky},${W},${H},${mode}`;
+  let dc = it._dom;
+  if (!dc || dc.key !== key) {
+    // coarse pass: pick the cell size from the measured cost per evaluation
+    const per = it._evalMs || 0.002, cell = Math.max(3, Math.min(14, Math.ceil(Math.sqrt(W * H * per / 18))));
+    const cv = document.createElement('canvas'); cv.width = Math.ceil(W / cell); cv.height = Math.ceil(H / cell);
+    const t0 = performance.now(); domainPixels(it, mode, cell, cv, 0, cv.height);
+    it._evalMs = Math.max(1e-4, (performance.now() - t0) / (cv.width * cv.height));
+    dc = it._dom = { key, cell, cv };
+  }
+  ctx.imageSmoothingEnabled = true; ctx.drawImage(dc.cv, 0, 0, dc.cv.width * dc.cell, dc.cv.height * dc.cell);
+  if (dc.cell > 2 && !dc.refining && !interacting()) refineDomain(it, dc, mode);
+}
+function refineDomain(it, dc, mode) {
+  const cell = dc.cell > 4 ? Math.max(2, Math.ceil(dc.cell / 2.5)) : 2, cv = document.createElement('canvas');
+  cv.width = Math.ceil(W / cell); cv.height = Math.ceil(H / cell); dc.refining = true;
+  let j = 0;
+  const step = () => {
+    if (it._dom !== dc || !items.includes(it) || interacting()) { dc.refining = false; return; }
+    const t0 = performance.now();
+    while (j < cv.height && performance.now() - t0 < 12) { const j1 = Math.min(cv.height, j + 4); domainPixels(it, mode, cell, cv, j, j1); j = j1; }
+    if (j < cv.height) { setTimeout(step, 0); return; }
+    it._dom = { key: dc.key, cell, cv }; requestDraw();
+  };
+  setTimeout(step, 30);
 }
 function drawGridMap(it) {
   // image of the z-plane grid under f: each grid line is sampled adaptively; jumps (branch cuts, poles) break the line
@@ -282,15 +338,19 @@ function draw() {
   drawGrid();
   const x0 = mx(0), x1 = mx(W), y0 = my(H), y1 = my(0);
   const PJ = state.set.projector ? 1.6 : 1;
+  // geometry is cached per item and view: redraws for hover, trace or styling reuse it
+  const live = interacting(), mcell = live ? 7 : 4, vk = `${V.cx},${V.cy},${V.kx},${V.ky},${W},${H}`;
   for (const it of vis) {
-    it.paths = null; it.segs = null; it.ipaths = null;
+    const ik = vk + '|' + (it.row.showIm ? 1 : 0) + '|' + it.row.tmin + '|' + it.row.tmax + '|' + ((it.type === 'implicit' || it.type === 'ineq') ? mcell : '');
+    if (it._vk === ik) continue;
+    it.paths = null; it.segs = null; it.ipaths = null; it.chains = null;
     try {
       if (it.type === 'fx') {
         const showIm = (it.row.showIm || it.cplx) && it.fim;
-        it.paths = sampleExplicit(showIm ? it.fre : it.f, x0, x1, Math.ceil(W * 1.2), V.ky, it.jumps).map(p => { for (let i = 0; i < p.length; i += 2) { p[i] = sx(p[i]); p[i + 1] = CL(sy(p[i + 1])); } return p; });
-        if (showIm) it.ipaths = sampleExplicit(it.fim, x0, x1, Math.ceil(W * 1.2), V.ky, it.jumps).map(p => { for (let i = 0; i < p.length; i += 2) { p[i] = sx(p[i]); p[i + 1] = CL(sy(p[i + 1])); } return p; });
+        it.paths = sampleExplicit(showIm ? it.fre : it.f, x0, x1, Math.ceil(W * 1.2), V.ky, it.jumps, y0 - (y1 - y0), y1 + (y1 - y0)).map(p => { for (let i = 0; i < p.length; i += 2) { p[i] = sx(p[i]); p[i + 1] = CL(sy(p[i + 1])); } return p; });
+        if (showIm) it.ipaths = sampleExplicit(it.fim, x0, x1, Math.ceil(W * 1.2), V.ky, it.jumps, y0 - (y1 - y0), y1 + (y1 - y0)).map(p => { for (let i = 0; i < p.length; i += 2) { p[i] = sx(p[i]); p[i + 1] = CL(sy(p[i + 1])); } return p; });
       }
-      else if (it.type === 'fy') it.paths = sampleExplicit(it.f, y0, y1, Math.ceil(H * 1.2), V.kx).map(p => { for (let i = 0; i < p.length; i += 2) { const u = p[i]; p[i] = CL(sx(p[i + 1])); p[i + 1] = sy(u); } return p; });
+      else if (it.type === 'fy') it.paths = sampleExplicit(it.f, y0, y1, Math.ceil(H * 1.2), V.kx, false, x0 - (x1 - x0), x1 + (x1 - x0)).map(p => { for (let i = 0; i < p.length; i += 2) { const u = p[i]; p[i] = CL(sx(p[i + 1])); p[i + 1] = sy(u); } return p; });
       else if (it.type === 'param' || it.type === 'polar') {
         const r = it.row, isP = it.type === 'polar';
         const t0 = it.trange ? it.trange[0] : r.tmin ?? 0, t1 = it.trange ? it.trange[1] : r.tmax ?? (isP ? 12 * Math.PI : 1);
@@ -298,9 +358,10 @@ function draw() {
         const fx = isP ? th => it.f(th / E.ANG) * Math.cos(th) : it.fx, fy = isP ? th => it.f(th / E.ANG) * Math.sin(th) : it.fy;
         it.paths = sampleCurve(fx, fy, t0, t1, n).map(p => { for (let i = 0; i < p.length; i += 2) { p[i] = CL(sx(p[i])); p[i + 1] = CL(sy(p[i + 1])); } return p; });
       }
-      else if (it.type === 'implicit') it.segs = marching(it.g, 4);
-      else if (it.type === 'ineq') it.segs = it.bounds.map(b => ({ strict: b.strict, s: marching(b.g, 4) }));
-    } catch (e) { it.paths = []; }
+      else if (it.type === 'implicit') { it.segs = marching(it.g, mcell); it.chains = chainSegs(it.segs); }
+      else if (it.type === 'ineq') it.segs = it.bounds.map(b => { const s0 = marching(b.g, mcell); return { strict: b.strict, s: s0, c: chainSegs(s0) }; });
+      it._vk = ik;
+    } catch (e) { it.paths = []; it._vk = null; }
   }
   for (const it of vis) {
     const st = styleOf(it), col = st.color;
@@ -315,11 +376,15 @@ function draw() {
       }
     }
     if (it.type === 'ineq') {
-      const cell = 2, w = Math.ceil(W / cell), h = Math.ceil(H / cell);
-      off.width = w; off.height = h; const img = offc.createImageData(w, h), d = img.data;
-      const n = parseInt(col.slice(1), 16), R = n >> 16 & 255, Gc = n >> 8 & 255, B = n & 255, A = Math.round(255 * st.op * 0.75);
-      for (let j = 0; j < h; j++) { const y = my((j + .5) * cell); for (let i = 0; i < w; i++) { if (it.test(mx((i + .5) * cell), y)) { const k = (j * w + i) * 4; d[k] = R; d[k + 1] = Gc; d[k + 2] = B; d[k + 3] = A; } } }
-      offc.putImageData(img, 0, 0); ctx.imageSmoothingEnabled = true; ctx.drawImage(off, 0, 0, w * cell, h * cell);
+      const cell = live ? 5 : 2, fk = vk + '|' + cell + '|' + col + '|' + st.op;
+      if (!it._fill || it._fill.k !== fk) {
+        const w = Math.ceil(W / cell), h = Math.ceil(H / cell), cv = it._fill ? it._fill.cv : document.createElement('canvas'), cc = cv.getContext('2d');
+        cv.width = w; cv.height = h; const img = cc.createImageData(w, h), d = img.data;
+        const n = parseInt(col.slice(1), 16), R = n >> 16 & 255, Gc = n >> 8 & 255, B = n & 255, A = Math.round(255 * st.op * 0.75);
+        for (let j = 0; j < h; j++) { const y = my((j + .5) * cell); for (let i = 0; i < w; i++) { if (it.test(mx((i + .5) * cell), y)) { const k = (j * w + i) * 4; d[k] = R; d[k + 1] = Gc; d[k + 2] = B; d[k + 3] = A; } } }
+        cc.putImageData(img, 0, 0); it._fill = { k: fk, cv, cell };
+      }
+      ctx.imageSmoothingEnabled = true; ctx.drawImage(it._fill.cv, 0, 0, it._fill.cv.width * it._fill.cell, it._fill.cv.height * it._fill.cell);
     }
     if (it.type === 'poly') for (const pg of it.polys) {
       if (!pg || !pg.pts || pg.pts.length < 2) continue;
@@ -338,11 +403,11 @@ function draw() {
     const stroke = (paths, dash) => { ctx.setLineDash(dash); ctx.beginPath(); for (const p of paths) { ctx.moveTo(p[0], p[1]); for (let i = 2; i < p.length; i += 2) ctx.lineTo(p[i], p[i + 1]); if (p.length === 2) ctx.lineTo(p[0] + .01, p[1]); } ctx.stroke(); };
     if (it.paths) stroke(it.paths, strictFx ? dashFor('dashed', lw) : dashFor(st.ls, lw));
     if (it.ipaths) stroke(it.ipaths, dashFor('dashed', lw));
-    const segList = it.type === 'implicit' ? [{ strict: false, s: it.segs }] : it.type === 'ineq' ? it.segs : [];
+    const segList = it.type === 'implicit' ? [{ strict: false, c: it.chains }] : it.type === 'ineq' ? it.segs : [];
     for (const sg of segList) {
-      if (!sg.s) continue;
+      if (!sg || !sg.c) continue;
       ctx.setLineDash(sg.strict ? dashFor('dashed', lw) : dashFor(st.ls, lw)); ctx.beginPath();
-      const s = sg.s; for (let i = 0; i < s.length; i += 4) { ctx.moveTo(s[i], s[i + 1]); ctx.lineTo(s[i + 2], s[i + 3]); }
+      for (const p of sg.c) { ctx.moveTo(p[0], p[1]); for (let i = 2; i < p.length; i += 2) ctx.lineTo(p[i], p[i + 1]); }
       ctx.stroke();
     }
     if (it.type === 'tablecol' && st.lines) {
@@ -564,11 +629,21 @@ function ensure3D() {
   return g3;
 }
 function save3() { if (g3) state.s3.bounds = g3.getBounds(); saveSoon(); }
+const built3D = new Set(); let upgrade3D = false, pendingBuilt = [];
+function markBuilt3D() { for (const b of pendingBuilt) built3D.add(b); pendingBuilt = []; if (built3D.size > 500) built3D.clear(); }
 function draw3D() {
   const g = ensure3D(), b = g.getBounds();
   let k = 0;
+  // lower resolution while a slider moves; the full mesh is built once it stops
+  const live = interacting(), depVal = v => { const x = E.G[v]; return typeof x === 'number' ? x : JSON.stringify(x); };
   const list = items.filter(it => it.type === '3d' && it.row).map(it => {
-    const r = it.row, gi = { ...it.g };
+    const r = it.row, gi = { ...it.g }, res = results.get(it.id) || {};
+    const base = [it.id, k, r.latex, JSON.stringify(r.base || ''), (res.deps || []).map(depVal).join(','), r.tmin, r.tmax, r.umin, r.umax, r.vmin, r.vmax, r.cview, state.set.deg, state.set.complex].join('|');
+    const heavy = gi.type === 'implicit' || gi.type === 'surface' || gi.type === 'paramSurface';
+    // a new or changed surface appears at low resolution first and sharpens a moment later
+    if (heavy && (live || !built3D.has(base))) { if (gi.type === 'implicit') gi.res = 26; else if (gi.type === 'surface') gi.res = 48; else gi.nu = gi.nv = 45; if (!live) { upgrade3D = true; pendingBuilt.push(base); } }
+    else if (heavy && !live) built3D.add(base);
+    const sig = [it.id, k, r.latex, JSON.stringify(r.base || ''), (res.deps || []).map(depVal).join(','), r.color, r.op3, r.lw, r.psz, r.cview, it.id === selectedId, gi.res, gi.nu, r.tmin, r.tmax, r.umin, r.umax, r.vmin, r.vmax, state.set.deg, state.set.complex, gi.type].join('|');
     if (gi.w) {
       const mode = r.cview || 'domain', w = gi.w; let lx = NaN, ly = NaN, lre = NaN, lim = NaN;
       const ev = (x, y) => { if (x !== lx || y !== ly) { const v = w(x, y); lx = x; ly = y; lre = typeof v === 'number' ? v : E.isC(v) ? v.re : NaN; lim = typeof v === 'number' ? 0 : E.isC(v) ? v.im : NaN; } };
@@ -581,13 +656,14 @@ function draw3D() {
     }
     if (gi.cyl) gi.v = [b.zmin, b.zmax];
     if (gi.type === 'paramSurface' && gi.u && gi.u[0] === 0 && gi.u[1] === 10 && !gi.cyl) gi.u = [0, Math.max(Math.abs(b.xmin), Math.abs(b.xmax), Math.abs(b.ymin), Math.abs(b.ymax)) * 1.5];
-    return { ...gi, id: it.id + '_' + (k++), color: r.color, opacity: r.op3 ?? 1, hidden: r.hidden, lw: r.lw, size: r.psz, selected: it.id === selectedId };
+    return { ...gi, sig, id: it.id + '_' + (k++), color: r.color, opacity: r.op3 ?? 1, hidden: r.hidden, lw: r.lw, size: r.psz, selected: it.id === selectedId };
   });
   // complex surfaces: label the floor axes Re and Im (and the height by the chosen view)
   const cx = items.find(it => it.type === '3d' && it.g.w && it.row && !it.row.hidden);
   const names = cx ? ['Re', 'Im', { domain: '|f|', modulus: '|f|', grid: '|f|', real: 'Re f', imag: 'Im f', phase: 'arg f' }[cx.row.cview || 'domain']] : ['x', 'y', 'z'];
   if (String(g.settings.axisNames || ['x', 'y', 'z']) !== String(names)) g.setSettings({ axisNames: names });
   g.setItems(list); g.invalidate();
+  if (upgrade3D) { upgrade3D = false; setTimeout(() => { markBuilt3D(); requestDraw(); }, 40); }
   $('#home').hidden = false;
 }
 
@@ -932,7 +1008,7 @@ function sliderUI(r, res, ex) {
   if (!ex.querySelector('.sl')) {
     ex.innerHTML = `<div class="sl"><button class="lim" data-k="smin"></button><div class="trk"><input type="range" aria-label="Slider"></div><button class="lim" data-k="smax"></button></div><div class="slx"><input data-k="smin" aria-label="Minimum"><span>≤</span><span class="nm"></span><span>≤</span><input data-k="smax" aria-label="Maximum"><label>Step: <input data-k="sstep" aria-label="Step"></label></div>`;
     const rng = ex.querySelector('[type=range]'), slx = ex.querySelector('.slx');
-    rng.addEventListener('input', () => { setVar(res.slider.name, +rng.value); refresh(); });
+    rng.addEventListener('input', () => { noteInteract(); setVar(res.slider.name, +rng.value); refresh(); });
     rng.addEventListener('change', commit);
     ex.querySelectorAll('.lim').forEach(b => b.onclick = () => { ex.classList.add('limopen'); slx.querySelector(`[data-k=${b.dataset.k}]`).focus(); });
     slx.querySelectorAll('input').forEach(l => {
@@ -1255,7 +1331,7 @@ const EXAMPLES = [
   { name: '3D: surfaces & vectors', mode: '3d', rows: ['z=\\sin\\left(x\\right)\\cos\\left(y\\right)', 'x^2+y^2+z^2=9', '\\operatorname{vector}\\left(\\left(0,0,0\\right),\\left(3,2,4\\right)\\right)', '\\left(\\cos\\left(4\\pi t\\right),\\sin\\left(4\\pi t\\right),6t-3\\right)'] },
   { name: '3D: complex functions', mode: '3d', rows: ['f\\left(z\\right)=\\frac{z^3-1}{z}'] },
   { name: '3D: spherical & cylindrical', mode: '3d', rows: ['\\rho=2+\\frac{1}{2}\\sin\\left(4\\theta\\right)\\sin\\left(3\\phi\\right)', 'r=1+\\frac{\\cos\\left(3z\\right)}{3}', 'x+y+2z=6'] },
-  { name: 'Recursive functions', view: [-2, 30, -15, 125], rows: ['"A function can call itself. Type its base cases in the small boxes under it (f(0) = 1), or put them inside { } like C(n) below. Functions of n are drawn as stem plots: here the Collatz stopping times C(n). g(x) is factorial extended to every x by a range base case, g(x ≤ 0) = 1. The other curve is the recursive blancmange (Takagi) curve; raise N for more detail.', { l: 'f\\left(n\\right)=n\\cdot f\\left(n-1\\right)', base: [{ a: '0', v: '1' }], hidden: true }, 'f\\left(10\\right)', { l: 'F\\left(n\\right)=F\\left(n-1\\right)+F\\left(n-2\\right)', base: [{ a: '0', v: '0' }, { a: '1', v: '1' }], hidden: true }, 'F\\left(50\\right)', 'C\\left(n\\right)=\\left\\{n=1:0,\\operatorname{mod}\\left(n,2\\right)=0:1+C\\left(\\frac{n}{2}\\right),1+C\\left(3n+1\\right)\\right\\}', { l: 'g\\left(x\\right)=x\\cdot g\\left(x-1\\right)', base: [{ a: 'x≤0', v: '1' }], hidden: true }, 'T\\left(x,k\\right)=\\left\\{k=0:0,\\left|x-\\operatorname{round}\\left(x\\right)\\right|+\\frac{T\\left(2x,k-1\\right)}{2}\\right\\}', 'y=40T\\left(\\frac{x}{8},N\\right)', 'N=6'] },
+  { name: 'Recursive functions', view: [-2, 30, -15, 125], rows: ['"A function can call itself. Type its base cases in the small boxes under it (f(0) = 1), or put them inside { } like C(n) below. Functions of n are drawn as stem plots: here the Collatz stopping times C(n). g(x) is factorial extended to every x by a range base case, g(x ≤ 0) = 1. The other curve is the recursive blancmange (Takagi) curve; raise N for more detail.', { l: 'f\\left(n\\right)=n\\cdot f\\left(n-1\\right)', base: [{ a: '0', v: '1' }], hidden: true }, 'f\\left(10\\right)', { l: 'F\\left(n\\right)=F\\left(n-1\\right)+F\\left(n-2\\right)', base: [{ a: '0', v: '0' }, { a: '1', v: '1' }], hidden: true }, 'F\\left(50\\right)', 'C\\left(n\\right)=\\left\\{n=1:0,\\operatorname{mod}\\left(n,2\\right)=0:1+C\\left(\\frac{n}{2}\\right),1+C\\left(3n+1\\right)\\right\\}', { l: 'g\\left(x\\right)=x\\cdot g\\left(x-1\\right)', base: [{ a: 'x≤0', v: '1' }], hidden: true }, 'T\\left(x,k\\right)=\\left\\{k\\le0:0,\\left|x-\\operatorname{round}\\left(x\\right)\\right|+\\frac{T\\left(2x,k-1\\right)}{2}\\right\\}', 'y=40T\\left(\\frac{x}{8},N\\right)', 'N=6'] },
   { name: 'Signals: Fourier transform', view: [-12, 12, -1.2, 2.8], rows: ['"A rectangular pulse of width w and its Fourier transform X(ω) (a sinc). Drag w: a narrower pulse has a wider spectrum.', 'x\\left(t\\right)=\\operatorname{rect}\\left(\\frac{t}{w}\\right)', 'w=2', 'X\\left(\\omega\\right)=\\operatorname{fourier}\\left(x,\\omega\\right)', '\\operatorname{fourier}\\left(x,0\\right)'] },
   { name: 'Signals: Laplace transform & s-plane', rows: ['"F(s) is found exactly and drawn over the s-plane by domain colouring: poles are where every colour meets. Try the 3D view to see |F(s)| spike at the poles.', { l: 'f\\left(t\\right)=e^{-at}\\sin\\left(bt\\right)u\\left(t\\right)', hidden: true }, 'a=1', 'b=3', 'F\\left(s\\right)=\\operatorname{laplace}\\left(f,s\\right)', '\\operatorname{polezero}\\left(F\\right)'] },
   { name: 'Signals: poles, zeros & Bode plot', view: [-2, 4, -40, 30], rows: ['"Bode plot of H(s) with a log frequency axis: x = log₁₀ω. Solid: gain in dB. Dashed: phase in degrees ÷ 10. Move the zero and the damping.', { l: 'H\\left(s\\right)=\\frac{100\\left(s+c\\right)}{s^2+2\\zeta\\omega_n s+\\omega_n^2}', hidden: true }, 'c=1', '\\zeta=0.2', '\\omega_n=10', 'y=\\operatorname{bodemag}\\left(H,10^x\\right)', { l: 'y=\\frac{\\operatorname{bodephase}\\left(H,10^x\\right)}{10}', ls: 'dashed' }, { l: '\\operatorname{polezero}\\left(H\\right)', hidden: true }, { l: '\\operatorname{nyquist}\\left(H\\right)', hidden: true }] },

@@ -285,10 +285,14 @@ class Graph3D {
     const t = new T.CanvasTexture(c); return t;
   }
   _buildItems() {
-    for (const o of this.objs.values()) this._disposeObj(o);
-    this.objs.clear();
+    // objects are reused when an item's signature (formula, inputs, style, resolution) is unchanged
+    const old = this.objs;
+    const bk = JSON.stringify(this.bounds) + JSON.stringify(this.settings);
+    if (this._boundsKey !== bk) { this._boundsKey = bk; for (const o of old.values()) this._disposeObj(o); old.clear(); }
+    this.objs = new Map();
     for (const it of this.items) {
       if (!it || it.hidden) continue;
+      if (it.sig && old.has(it.sig)) { const o = old.get(it.sig); old.delete(it.sig); this.objs.set(it.sig, o); continue; }
       let obj = null;
       try {
         switch (it.type) {
@@ -301,8 +305,9 @@ class Graph3D {
           case 'segments': obj = this._segments(it); break;
         }
       } catch (e) { obj = null; if (root.console) console.warn('Graph3D item failed', it.id, e); }
-      if (obj) { obj.traverse(c => { c.userData.id = it.id; c.userData.color = it.color; }); this.content.add(obj); this.objs.set(it.id + ':' + this.objs.size, obj); }
+      if (obj) { obj.traverse(c => { c.userData.id = it.id; c.userData.color = it.color; }); this.content.add(obj); this.objs.set(it.sig || (it.id + ':' + this.objs.size), obj); }
     }
+    for (const o of old.values()) this._disposeObj(o);
   }
   _surfMat(it, back, vc) {
     const op = it.opacity == null ? 1 : it.opacity;
@@ -382,50 +387,74 @@ class Graph3D {
     const nx = n, ny = n, nz = n;
     const X = i => b.xmin + (b.xmax - b.xmin) * i / nx, Y = j => b.ymin + (b.ymax - b.ymin) * j / ny, Z = k => b.zmin + (b.zmax - b.zmin) * k / nz;
     const val = new Float64Array((nx + 1) * (ny + 1) * (nz + 1)), id = (i, j, k) => (i * (ny + 1) + j) * (nz + 1) + k;
-    for (let i = 0; i <= nx; i++) { const x = X(i); for (let j = 0; j <= ny; j++) { const y = Y(j); for (let k = 0; k <= nz; k++) val[id(i, j, k)] = g(x, y, Z(k)); } }
+    const Xs = new Float64Array(nx + 1).map((_, i) => X(i)), Ys = new Float64Array(ny + 1).map((_, j) => Y(j)), Zs = new Float64Array(nz + 1).map((_, k) => Z(k));
+    for (let i = 0; i <= nx; i++) { const x = Xs[i]; for (let j = 0; j <= ny; j++) { const y = Ys[j], base = (i * (ny + 1) + j) * (nz + 1); for (let k = 0; k <= nz; k++) val[base + k] = g(x, y, Zs[k]); } }
     const pos = [], nrm = [];
     const hx = (b.xmax - b.xmin) / nx, hy = (b.ymax - b.ymin) / ny, hz = (b.zmax - b.zmin) / nz, H = this._h();
+    // gradient at grid points by central differences, trilinearly interpolated at vertices
+    const gv = (i, j, k) => { i = Math.max(0, Math.min(nx, i)); j = Math.max(0, Math.min(ny, j)); k = Math.max(0, Math.min(nz, k)); const v = val[id(i, j, k)]; return fin(v) ? v : 0; };
+    const grad = new Float32Array(val.length * 3);
+    for (let i = 0; i <= nx; i++) for (let j = 0; j <= ny; j++) for (let k = 0; k <= nz; k++) {
+      const q = id(i, j, k) * 3;
+      grad[q] = (gv(i + 1, j, k) - gv(i - 1, j, k)) / ((Math.min(nx, i + 1) - Math.max(0, i - 1)) * hx) * H[0];
+      grad[q + 1] = (gv(i, j + 1, k) - gv(i, j - 1, k)) / ((Math.min(ny, j + 1) - Math.max(0, j - 1)) * hy) * H[1];
+      grad[q + 2] = (gv(i, j, k + 1) - gv(i, j, k - 1)) / ((Math.min(nz, k + 1) - Math.max(0, k - 1)) * hz) * H[2];
+    }
     const nrmAt = (p) => {
-      const ex = hx * 0.5, ey = hy * 0.5, ez = hz * 0.5;
-      const gx = (g(p[0] + ex, p[1], p[2]) - g(p[0] - ex, p[1], p[2])) / (2 * ex) * H[0];
-      const gy = (g(p[0], p[1] + ey, p[2]) - g(p[0], p[1] - ey, p[2])) / (2 * ey) * H[1];
-      const gz = (g(p[0], p[1], p[2] + ez) - g(p[0], p[1], p[2] - ez)) / (2 * ez) * H[2];
+      const fx = Math.max(0, Math.min(nx - 1e-9, (p[0] - b.xmin) / hx)), fy = Math.max(0, Math.min(ny - 1e-9, (p[1] - b.ymin) / hy)), fz = Math.max(0, Math.min(nz - 1e-9, (p[2] - b.zmin) / hz));
+      const i = Math.floor(fx), j = Math.floor(fy), k = Math.floor(fz), u = fx - i, v = fy - j, w = fz - k;
+      let gx = 0, gy = 0, gz = 0;
+      for (let c = 0; c < 8; c++) {
+        const di = c & 1, dj = (c >> 1) & 1, dk = (c >> 2) & 1, wt = (di ? u : 1 - u) * (dj ? v : 1 - v) * (dk ? w : 1 - w);
+        if (!wt) continue; const q = id(Math.min(nx, i + di), Math.min(ny, j + dj), Math.min(nz, k + dk)) * 3;
+        gx += wt * grad[q]; gy += wt * grad[q + 1]; gz += wt * grad[q + 2];
+      }
       const L = Math.hypot(gx, gy, gz) || 1; return [gx / L, gy / L, gz / L];
     };
-    const tri = (a, b, c) => { // math coords; wind so the front face points along +grad
-      const wa = this.toWorld(...a), wb = this.toWorld(...b), wc = this.toWorld(...c);
-      const na = nrmAt(a), nb = nrmAt(b), nc = nrmAt(c);
-      const e1 = [wb[0] - wa[0], wb[1] - wa[1], wb[2] - wa[2]], e2 = [wc[0] - wa[0], wc[1] - wa[1], wc[2] - wa[2]];
-      const cr = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
-      const flip = cr[0] * (na[0] + nb[0] + nc[0]) + cr[1] * (na[1] + nb[1] + nc[1]) + cr[2] * (na[2] + nb[2] + nc[2]) < 0;
-      const V = flip ? [[wa, na], [wc, nc], [wb, nb]] : [[wa, na], [wb, nb], [wc, nc]];
-      for (const [w, n] of V) { pos.push(w[0], w[1], w[2]); nrm.push(n[0], n[1], n[2]); }
+    // vertices are shared between triangles (keyed by grid edge), so each is placed and shaded once
+    const TOT = val.length, vmap = new Map(), idx = [], wpos = pos, wn = nrm;
+    const vert = (ga, gb, a, c) => {
+      const key = ga < gb ? ga * TOT + gb : gb * TOT + ga; let vi = vmap.get(key);
+      if (vi === undefined) {
+        const t2 = cv[a] / (cv[a] - cv[c]), p = [cp[a][0] + (cp[c][0] - cp[a][0]) * t2, cp[a][1] + (cp[c][1] - cp[a][1]) * t2, cp[a][2] + (cp[c][2] - cp[a][2]) * t2];
+        const w = this.toWorld(p[0], p[1], p[2]), n = nrmAt(p); vi = wpos.length / 3;
+        wpos.push(w[0], w[1], w[2]); wn.push(n[0], n[1], n[2]); vmap.set(key, vi);
+      }
+      return vi;
+    };
+    const tri = (i0, i1, i2) => {
+      const P = wpos, Nn = wn, a3 = i0 * 3, b3 = i1 * 3, c3 = i2 * 3;
+      const e1x = P[b3] - P[a3], e1y = P[b3 + 1] - P[a3 + 1], e1z = P[b3 + 2] - P[a3 + 2], e2x = P[c3] - P[a3], e2y = P[c3 + 1] - P[a3 + 1], e2z = P[c3 + 2] - P[a3 + 2];
+      const crx = e1y * e2z - e1z * e2y, cry = e1z * e2x - e1x * e2z, crz = e1x * e2y - e1y * e2x;
+      const flip = crx * (Nn[a3] + Nn[b3] + Nn[c3]) + cry * (Nn[a3 + 1] + Nn[b3 + 1] + Nn[c3 + 1]) + crz * (Nn[a3 + 2] + Nn[b3 + 2] + Nn[c3 + 2]) < 0;
+      if (flip) idx.push(i0, i2, i1); else idx.push(i0, i1, i2);
     };
     // cube corners and 6-tetrahedra decomposition
     const CO = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]];
     const TETS = [[0, 5, 1, 6], [0, 1, 2, 6], [0, 2, 3, 6], [0, 3, 7, 6], [0, 7, 4, 6], [0, 4, 5, 6]];
-    const cp = [], cv = new Array(8);
+    const cp = [], cv = new Array(8), gi = new Array(8);
     for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) for (let k = 0; k < nz; k++) {
       let pos0 = 0, neg0 = 0, bad = false;
-      for (let c = 0; c < 8; c++) { const o = CO[c]; const v = val[id(i + o[0], j + o[1], k + o[2])]; cv[c] = v; if (!fin(v)) bad = true; else if (v > 0) pos0++; else neg0++; cp[c] = [X(i + o[0]), Y(j + o[1]), Z(k + o[2])]; }
+      for (let c = 0; c < 8; c++) { const o = CO[c]; const q = id(i + o[0], j + o[1], k + o[2]), v = val[q]; gi[c] = q; cv[c] = v; if (!fin(v)) bad = true; else if (v > 0) pos0++; else neg0++; }
       if (bad || !pos0 || !neg0) continue;
+      for (let c = 0; c < 8; c++) { const o = CO[c]; cp[c] = [Xs[i + o[0]], Ys[j + o[1]], Zs[k + o[2]]]; }
       for (const t of TETS) {
         const ins = [], outs = [];
         for (const c of t) (cv[c] > 0 ? ins : outs).push(c);
         if (!ins.length || !outs.length) continue;
-        const ip = (a, c) => { const t2 = cv[a] / (cv[a] - cv[c]); return [cp[a][0] + (cp[c][0] - cp[a][0]) * t2, cp[a][1] + (cp[c][1] - cp[a][1]) * t2, cp[a][2] + (cp[c][2] - cp[a][2]) * t2]; };
+        const V = (a, c) => vert(gi[a], gi[c], a, c);
         if (ins.length === 1 || outs.length === 1) {
           const [one, three] = ins.length === 1 ? [ins[0], outs] : [outs[0], ins];
-          tri(ip(one, three[0]), ip(one, three[1]), ip(one, three[2]));
+          tri(V(one, three[0]), V(one, three[1]), V(one, three[2]));
         } else {
-          const p1 = ip(ins[0], outs[0]), p2 = ip(ins[0], outs[1]), p3 = ip(ins[1], outs[1]), p4 = ip(ins[1], outs[0]);
+          const p1 = V(ins[0], outs[0]), p2 = V(ins[0], outs[1]), p3 = V(ins[1], outs[1]), p4 = V(ins[1], outs[0]);
           tri(p1, p2, p3); tri(p1, p3, p4);
         }
       }
     }
     if (!pos.length) return null;
     const geo = new T.BufferGeometry();
-    geo.setAttribute('position', new T.Float32BufferAttribute(pos, 3)); geo.setAttribute('normal', new T.Float32BufferAttribute(nrm, 3));
+    geo.setAttribute('position', new T.Float32BufferAttribute(pos, 3)); geo.setAttribute('normal', new T.Float32BufferAttribute(nrm, 3)); geo.setIndex(idx);
     return this._twoSided(geo, it);
   }
   _tubeFrom(pts, radius, mat) {
