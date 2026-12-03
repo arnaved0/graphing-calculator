@@ -201,8 +201,11 @@ function hsl2rgb(h, s, l) { const a = s * Math.min(l, 1 - l), f = n => { const k
 /* ---------- draw ---------- */
 let trace = null, pois = [], hoverPoi = null, pinnedPoi = null;
 const off = document.createElement('canvas'), offc = off.getContext('2d');
+let lastInteract = 0, sharpTimer = null;
+const interacting = () => performance.now() - lastInteract < 160;
+function noteInteract() { lastInteract = performance.now(); clearTimeout(sharpTimer); sharpTimer = setTimeout(() => { if (items.some(i => i.type === 'domain' && visible(i))) requestDraw(); }, 180); }
 function drawDomain(it) {
-  const mode = it.row.cview || 'domain', cell = 3, w = Math.ceil(W / cell), h = Math.ceil(H / cell);
+  const mode = it.row.cview || 'domain', cell = interacting() ? 6 : 2, w = Math.ceil(W / cell), h = Math.ceil(H / cell);
   if (mode === 'grid') return drawGridMap(it);
   off.width = w; off.height = h; const img = offc.createImageData(w, h), d = img.data;
   for (let j = 0; j < h; j++) {
@@ -222,11 +225,34 @@ function drawDomain(it) {
   offc.putImageData(img, 0, 0); ctx.imageSmoothingEnabled = true; ctx.drawImage(off, 0, 0, w * cell, h * cell);
 }
 function drawGridMap(it) {
-  const st = steps(V.kx), step = st.major, x0 = mx(0), x1 = mx(W), y0 = my(H), y1 = my(0);
-  const col = it.row.color; ctx.lineWidth = 1.6; ctx.setLineDash([]);
-  const line = (fx, a, b, color) => { ctx.strokeStyle = color; ctx.beginPath(); let pen = false; const n = 300; for (let k = 0; k <= n; k++) { const t = a + (b - a) * k / n, w = fx(t); const re = typeof w === 'number' ? w : E.isC(w) ? w.re : NaN, im = typeof w === 'number' ? 0 : E.isC(w) ? w.im : NaN; if (!isFinite(re) || !isFinite(im) || Math.abs(re) > 1e6 || Math.abs(im) > 1e6) { pen = false; continue; } const X = sx(re), Y = sy(im); if (pen) ctx.lineTo(X, Y); else ctx.moveTo(X, Y); pen = true; } ctx.stroke(); };
-  for (let k = Math.ceil(x0 / step); k * step <= x1; k++) line(t => it.f(k * step, t), y0, y1, hexA(col, 0.85));
-  for (let k = Math.ceil(y0 / step); k * step <= y1; k++) line(t => it.f(t, k * step), x0, x1, hexA('#2d70b3', 0.6));
+  // image of the z-plane grid under f: each grid line is sampled adaptively; jumps (branch cuts, poles) break the line
+  const st = steps(V.kx), step = st.major / 2, x0 = mx(0), x1 = mx(W), y0 = my(H), y1 = my(0);
+  const fast = interacting();
+  const toS = w => { const re = typeof w === 'number' ? w : E.isC(w) ? w.re : NaN, im = typeof w === 'number' ? 0 : E.isC(w) ? w.im : NaN; if (!isFinite(re) || !isFinite(im)) return null; const X = sx(re), Y = sy(im); return Math.abs(X) > 1e5 || Math.abs(Y) > 1e5 ? null : [X, Y]; };
+  const line = (fx, a, b, color) => {
+    ctx.strokeStyle = color; ctx.beginPath();
+    const N = fast ? 80 : 160, maxDepth = fast ? 5 : 11; let pen = false;
+    const emit = (p) => { if (!p) { pen = false; return; } if (pen) ctx.lineTo(p[0], p[1]); else ctx.moveTo(p[0], p[1]); pen = true; };
+    const seg = (ta, pa, tb, pb, depth) => {
+      if (!pa || !pb) { // refine towards an undefined point a little, then stop the line there
+        if (depth < maxDepth && (pa || pb)) { const tm = (ta + tb) / 2, pm = toS(fx(tm)); seg(ta, pa, tm, pm, depth + 1); seg(tm, pm, tb, pb, depth + 1); return; }
+        emit(pb); return;
+      }
+      const M = 60, off = (pa[0] < -M && pb[0] < -M) || (pa[0] > W + M && pb[0] > W + M) || (pa[1] < -M && pb[1] < -M) || (pa[1] > H + M && pb[1] > H + M);
+      if (off) { pen = false; emit(pb); return; }
+      const d = Math.hypot(pb[0] - pa[0], pb[1] - pa[1]);
+      if (d > 3 && depth < maxDepth) { const tm = (ta + tb) / 2, pm = toS(fx(tm)); seg(ta, pa, tm, pm, depth + 1); seg(tm, pm, tb, pb, depth + 1); return; }
+      if (d > 24) { pen = false; } // still a big gap after refining: a jump, not a curve
+      emit(pb);
+    };
+    let tp = a, pp = toS(fx(a)); emit(pp);
+    for (let k = 1; k <= N; k++) { const t = a + (b - a) * k / N, pt = toS(fx(t)); seg(tp, pp, t, pt, 0); tp = t; pp = pt; }
+    ctx.stroke();
+  };
+  ctx.lineWidth = 1.4; ctx.setLineDash([]);
+  const col = it.row.color;
+  for (let k = Math.ceil(x0 / step); k * step <= x1; k++) line(t => it.f(k * step, t), y0, y1, hexA(col, k % 2 ? 0.45 : 0.9));
+  for (let k = Math.ceil(y0 / step); k * step <= y1; k++) line(t => it.f(t, k * step), x0, x1, hexA('#2d70b3', k % 2 ? 0.35 : 0.75));
 }
 function arrow(x1, y1, x2, y2, col, lw) {
   const X1 = sx(x1), Y1 = sy(y1), X2 = sx(x2), Y2 = sy(y2), a = Math.atan2(Y2 - Y1, X2 - X1), L = Math.hypot(X2 - X1, Y2 - Y1), hl = Math.min(14 + lw * 2, L * 0.6);
@@ -454,7 +480,7 @@ cv.addEventListener('pointermove', e => {
   const r = cv.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top;
   if (ptrs.has(e.pointerId)) ptrs.set(e.pointerId, { x: px, y: py });
   if (mode === 'pinch' && ptrs.size === 2) { const [a, b] = [...ptrs.values()], d = Math.hypot(a.x - b.x, a.y - b.y), cx = (a.x + b.x) / 2, cy = (a.y + b.y) / 2; V.cx -= (cx - pinch.mx) / V.kx; V.cy += (cy - pinch.my) / V.ky; zoomAt(cx, cy, d / pinch.d); pinch = { d, mx: cx, my: cy }; return; }
-  if (mode === 'pan') { V.cx -= (px - last.x) / V.kx; V.cy += (py - last.y) / V.ky; last = { x: px, y: py }; requestDraw(); saveSoon(); return; }
+  if (mode === 'pan') { V.cx -= (px - last.x) / V.kx; V.cy += (py - last.y) / V.ky; last = { x: px, y: py }; noteInteract(); requestDraw(); saveSoon(); return; }
   if (mode === 'trace' && trace) { const it = trace.item; if (it.type === 'fx' || it.type === 'fy') setTrace(it, px, py); else { const hc = hitCurve(px, py, 80, it); if (hc) setTrace(it, px, py, hc.qx, hc.qy); } requestDraw(); return; }
   if (mode === 'drag' && drag) { dragPoint(drag, mx(px), my(py)); return; }
   if (!ptrs.size) {
@@ -467,11 +493,11 @@ const endPtr = e => { ptrs.delete(e.pointerId); if (ptrs.size < 2 && mode === 'p
 cv.addEventListener('pointerup', endPtr); cv.addEventListener('pointercancel', endPtr);
 cv.addEventListener('pointerleave', () => { if (hoverPoi) { hoverPoi = null; requestDraw(); } });
 cv.addEventListener('wheel', e => { e.preventDefault(); const r = cv.getBoundingClientRect(), k = e.deltaMode === 1 ? 0.05 : e.deltaMode === 2 ? 1 : 0.0022; zoomAt(e.clientX - r.left, e.clientY - r.top, Math.exp(-e.deltaY * k)); }, { passive: false });
-function zoomAt(px, py, f) { const x = mx(px), y = my(py); V.kx = Math.min(1e13, Math.max(1e-10, V.kx * f)); V.ky = Math.min(1e13, Math.max(1e-10, V.ky * f)); V.cx = x - (px - W / 2) / V.kx; V.cy = y + (py - H / 2) / V.ky; requestDraw(); saveSoon(); }
+function zoomAt(px, py, f) { noteInteract(); const x = mx(px), y = my(py); V.kx = Math.min(1e13, Math.max(1e-10, V.kx * f)); V.ky = Math.min(1e13, Math.max(1e-10, V.ky * f)); V.cx = x - (px - W / 2) / V.kx; V.cy = y + (py - H / 2) / V.ky; requestDraw(); saveSoon(); }
 let zoomAnim = null;
 function animateView(to, ms = 260) {
   const from = { ...V }, t0 = performance.now(); cancelAnimationFrame(zoomAnim);
-  const step = now => { const t = Math.min(1, (now - t0) / ms), e = 1 - Math.pow(1 - t, 3); V.cx = from.cx + (to.cx - from.cx) * e; V.cy = from.cy + (to.cy - from.cy) * e; V.kx = from.kx * Math.pow(to.kx / from.kx, e); V.ky = from.ky * Math.pow(to.ky / from.ky, e); requestDraw(); if (t < 1) zoomAnim = requestAnimationFrame(step); else saveSoon(); };
+  const step = now => { noteInteract(); const t = Math.min(1, (now - t0) / ms), e = 1 - Math.pow(1 - t, 3); V.cx = from.cx + (to.cx - from.cx) * e; V.cy = from.cy + (to.cy - from.cy) * e; V.kx = from.kx * Math.pow(to.kx / from.kx, e); V.ky = from.ky * Math.pow(to.ky / from.ky, e); requestDraw(); if (t < 1) zoomAnim = requestAnimationFrame(step); else saveSoon(); };
   zoomAnim = requestAnimationFrame(step);
 }
 $('#zin').onclick = () => state.mode === '3d' ? (g3.zoomBy(1 / 1.5), save3()) : animateView({ cx: V.cx, cy: V.cy, kx: V.kx * 1.6, ky: V.ky * 1.6 });
@@ -1008,6 +1034,7 @@ function animStep(now) {
   const dt = Math.min(0.1, (now - animT) / 1000); animT = now;
   const playing = state.rows.filter(r => r.playing && results.get(r.id)?.slider);
   if (!playing.length) { animOn = false; return; }
+  noteInteract();
   for (const r of playing) { const sl = results.get(r.id).slider, range = r.smax - r.smin; let v = sl.value + r.dir * range * dt / 4; if (v > r.smax) { v = r.smax; r.dir = -1; } if (v < r.smin) { v = r.smin; r.dir = 1; } sl.value = v; setVar(sl.name, v); }
   refresh(); requestAnimationFrame(animStep);
 }
