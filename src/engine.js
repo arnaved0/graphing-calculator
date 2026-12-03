@@ -71,6 +71,7 @@ const flat = a => isArr(a) ? a.flat(Infinity) : [a];
 const nums = a => flat(a).filter(v => typeof v === 'number');
 function bc1(f, a) { if (isArr(a)) return a.map(v => bc1(f, v)); return typeof a === 'number' ? f(a) : NaN; }
 function bc2(f, a, b) {
+  if (f === MUL && isM(a) && isArr(b) && b.length === a.c && b.every(sc)) return matVec(a, b);
   const aa = isArr(a), bb = isArr(b);
   if (aa !== bb && NUMOP) { // list ∘ number: fast loop for plain arithmetic
     const nf = NUMOP.get(f);
@@ -186,8 +187,17 @@ function matVec(A, v) { // v: Pt or list
   return v instanceof Pt ? arrPt(out) : out;
 }
 const ptop = (f, a, b) => b.z !== undefined || a.z !== undefined ? new Pt(f(a.x, b.x), f(a.y, b.y), f(a.z || 0, b.z || 0)) : new Pt(f(a.x, b.x), f(a.y, b.y));
-const ADD = (a, b) => num(a) && num(b) ? a + b : (sc(a) && sc(b)) ? cadd(a, b) : (a instanceof Pt && b instanceof Pt) ? ptop((x, y) => x + y, a, b) : (isM(a) && isM(b) && a.r === b.r && a.c === b.c) ? new Mat(a.rows.map((r, i) => r.map((x, j) => cadd(x, b.rows[i][j])))) : NaN;
-const SUB = (a, b) => num(a) && num(b) ? a - b : (sc(a) && sc(b)) ? csub(a, b) : (a instanceof Pt && b instanceof Pt) ? ptop((x, y) => x - y, a, b) : (isM(a) && isM(b) && a.r === b.r && a.c === b.c) ? new Mat(a.rows.map((r, i) => r.map((x, j) => csub(x, b.rows[i][j])))) : NaN;
+// vectors (arrows): + and − add displacements tip-to-tail, scalars stretch, matrices transform both ends
+const vd = v => SUB(v.to, v.from);
+const vecArith = (op, a, b) => {
+  if (a instanceof Vec && b instanceof Vec) return new Vec(a.from, op === '+' ? ADD(a.to, vd(b)) : SUB(a.to, vd(b)));
+  if (a instanceof Vec && b instanceof Pt) return new Vec(a.from, op === '+' ? ADD(a.to, b) : SUB(a.to, b));
+  return NaN;
+};
+const ADD0 = (a, b) => num(a) && num(b) ? a + b : (sc(a) && sc(b)) ? cadd(a, b) : (a instanceof Pt && b instanceof Pt) ? ptop((x, y) => x + y, a, b) : (isM(a) && isM(b) && a.r === b.r && a.c === b.c) ? new Mat(a.rows.map((r, i) => r.map((x, j) => cadd(x, b.rows[i][j])))) : NaN;
+const SUB0 = (a, b) => num(a) && num(b) ? a - b : (sc(a) && sc(b)) ? csub(a, b) : (a instanceof Pt && b instanceof Pt) ? ptop((x, y) => x - y, a, b) : (isM(a) && isM(b) && a.r === b.r && a.c === b.c) ? new Mat(a.rows.map((r, i) => r.map((x, j) => csub(x, b.rows[i][j])))) : NaN;
+function ADD(a, b) { return (a instanceof Vec || b instanceof Vec) ? (a instanceof Vec ? vecArith('+', a, b) : vecArith('+', b, a)) : ADD0(a, b); }
+function SUB(a, b) { return a instanceof Vec ? vecArith('-', a, b) : SUB0(a, b); }
 const MUL = (a, b) => {
   if (num(a) && num(b)) return a * b;
   if (sc(a) && sc(b)) return cmul(a, b);
@@ -197,11 +207,15 @@ const MUL = (a, b) => {
   if (isM(a) && sc(b)) return mmap(a, x => cmul(x, b));
   if (sc(a) && isM(b)) return mmap(b, x => cmul(a, x));
   if (isM(a) && b instanceof Pt) return matVec(a, b);
+  if (isM(a) && b instanceof Vec) { const f = matVec(a, b.from), t = matVec(a, b.to); return f instanceof Pt && t instanceof Pt ? new Vec(f, t) : NaN; }
+  if (a instanceof Vec && b instanceof Vec) { const u = ptArr(vd(a)), v = ptArr(vd(b)); return u.length === v.length ? u.reduce((t, x, i) => t + x * v[i], 0) : NaN; } // a·b
+  if (num(a) && b instanceof Vec) return new Vec(b.from, ADD0(b.from, MUL(a, vd(b))));
+  if (a instanceof Vec && num(b)) return new Vec(a.from, ADD0(a.from, MUL(b, vd(a))));
   if (a instanceof Pt && b instanceof Pt) return NaN;
   return NaN;
 };
 let NUMOP = null;
-const DIV = (a, b) => num(a) && num(b) ? a / b : (sc(a) && sc(b)) ? cdiv(a, b) : (a instanceof Pt && num(b)) ? ptop(x => x / b, a, a) : (isM(a) && sc(b)) ? mmap(a, x => cdiv(x, b)) : NaN;
+const DIV = (a, b) => (a instanceof Vec && num(b)) ? MUL(a, 1 / b) : num(a) && num(b) ? a / b : (sc(a) && sc(b)) ? cdiv(a, b) : (a instanceof Pt && num(b)) ? ptop(x => x / b, a, a) : (isM(a) && sc(b)) ? mmap(a, x => cdiv(x, b)) : NaN;
 NUMOP = new Map([[ADD, (x, y) => x + y], [SUB, (x, y) => x - y], [MUL, (x, y) => x * y], [DIV, (x, y) => x / y]]);
 const POW = (a, b) => {
   if (num(a) && num(b)) { const r = pw(a, b); return (Number.isNaN(r) && E.complex && isFinite(a) && isFinite(b)) ? cpow(a, b) : r; }
@@ -209,7 +223,7 @@ const POW = (a, b) => {
   if (isM(a) && num(b) && Number.isInteger(b)) { if (a.r !== a.c) return NaN; let base = b < 0 ? minv(a) : a, r = identity(a.r); if (!isM(base)) return NaN; for (let k = 0; k < Math.abs(b); k++) r = mmul(r, base); return r; }
   return NaN;
 };
-const NEG = a => num(a) ? -a : isC(a) ? C(-a.re, -a.im) : a instanceof Pt ? ptop(x => -x, a, a) : isM(a) ? mmap(a, x => cmul(-1, x)) : NaN;
+const NEG = a => a instanceof Vec ? new Vec(a.from, SUB0(a.from, vd(a))) : num(a) ? -a : isC(a) ? C(-a.re, -a.im) : a instanceof Pt ? ptop(x => -x, a, a) : isM(a) ? mmap(a, x => cmul(-1, x)) : NaN;
 const identity = n => new Mat([...Array(n)].map((_, i) => [...Array(n)].map((_, j) => i === j ? 1 : 0)));
 function rref(A) {
   const M = A.rows.map(r => r.map(v => num(v) ? v : NaN)), R = A.r, Cc = A.c; let lead = 0;
@@ -257,7 +271,7 @@ function eigen(A) { // eigenvalues via characteristic polynomial roots (Durand�
   }
   return roots.map(z => { const zc = toC(z); return C(Math.abs(zc.re) < 1e-11 ? 0 : +zc.re.toPrecision(13), Math.abs(zc.im) < 1e-9 ? 0 : +zc.im.toPrecision(13)); }).sort((a, b) => (num(b) ? b : b.re) - (num(a) ? a : a.re));
 }
-const vecArr = v => v instanceof Pt ? ptArr(v) : isArr(v) ? v : isM(v) && (v.c === 1 || v.r === 1) ? v.rows.flat() : null;
+const vecArr = v => v instanceof Vec ? ptArr(vd(v)) : v instanceof Pt ? ptArr(v) : isArr(v) ? v : isM(v) && (v.c === 1 || v.r === 1) ? v.rows.flat() : null;
 function cmpOp(op, a, b) {
   if (!num(a) || !num(b)) return false;
   switch (op) { case '<': return a < b; case '>': return a > b; case '<=': return a <= b; case '>=': return a >= b; default: return Math.abs(a - b) <= 1e-12 * Math.max(1, Math.abs(a)); }
