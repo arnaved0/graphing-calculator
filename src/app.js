@@ -130,6 +130,21 @@ function drawGrid() {
 }
 
 /* ---------- sampling ---------- */
+// drop points that lie within a fraction of a pixel of the line through their neighbours: the canvas
+// strokes far fewer vertices and the curve looks the same
+function simplify(p, tol = 0.3) {
+  const n = p.length / 2; if (n < 4) return p;
+  const out = [p[0], p[1]]; let ax = p[0], ay = p[1];
+  for (let i = 1; i < n - 1; i++) {
+    const x = p[2 * i], y = p[2 * i + 1], bx = p[2 * i + 2], by = p[2 * i + 3];
+    const dx = bx - ax, dy = by - ay, L = Math.hypot(dx, dy);
+    const d = L < 1e-9 ? Math.hypot(x - ax, y - ay) : Math.abs((x - ax) * dy - (y - ay) * dx) / L;
+    if (d > tol || !(isFinite(x) && isFinite(y))) { out.push(x, y); ax = x; ay = y; }
+  }
+  out.push(p[2 * n - 2], p[2 * n - 1]);
+  return out;
+}
+const toScreenXY = p => { for (let i = 0; i < p.length; i += 2) { p[i] = sx(p[i]); p[i + 1] = CL(sy(p[i + 1])); } return simplify(p); };
 function sampleExplicit(f, u0, u1, n, k, join, lo = -Infinity, hi = Infinity) {
   const out = []; let cur = null, pu = NaN, pv = NaN;
   const du = (u1 - u0) / n;
@@ -347,19 +362,19 @@ function draw() {
     try {
       if (it.type === 'fx') {
         const showIm = (it.row.showIm || it.cplx) && it.fim;
-        it.paths = sampleExplicit(showIm ? it.fre : it.f, x0, x1, Math.ceil(W * 1.2), V.ky, it.jumps, y0 - (y1 - y0), y1 + (y1 - y0)).map(p => { for (let i = 0; i < p.length; i += 2) { p[i] = sx(p[i]); p[i + 1] = CL(sy(p[i + 1])); } return p; });
-        if (showIm) it.ipaths = sampleExplicit(it.fim, x0, x1, Math.ceil(W * 1.2), V.ky, it.jumps, y0 - (y1 - y0), y1 + (y1 - y0)).map(p => { for (let i = 0; i < p.length; i += 2) { p[i] = sx(p[i]); p[i + 1] = CL(sy(p[i + 1])); } return p; });
+        it.paths = sampleExplicit(showIm ? it.fre : it.f, x0, x1, Math.ceil(W * 1.2), V.ky, it.jumps, y0 - (y1 - y0), y1 + (y1 - y0)).map(toScreenXY);
+        if (showIm) it.ipaths = sampleExplicit(it.fim, x0, x1, Math.ceil(W * 1.2), V.ky, it.jumps, y0 - (y1 - y0), y1 + (y1 - y0)).map(toScreenXY);
       }
-      else if (it.type === 'fy') it.paths = sampleExplicit(it.f, y0, y1, Math.ceil(H * 1.2), V.kx, false, x0 - (x1 - x0), x1 + (x1 - x0)).map(p => { for (let i = 0; i < p.length; i += 2) { const u = p[i]; p[i] = CL(sx(p[i + 1])); p[i + 1] = sy(u); } return p; });
+      else if (it.type === 'fy') it.paths = sampleExplicit(it.f, y0, y1, Math.ceil(H * 1.2), V.kx, false, x0 - (x1 - x0), x1 + (x1 - x0)).map(p => { for (let i = 0; i < p.length; i += 2) { const u = p[i]; p[i] = CL(sx(p[i + 1])); p[i + 1] = sy(u); } return simplify(p); });
       else if (it.type === 'param' || it.type === 'polar') {
         const r = it.row, isP = it.type === 'polar';
         const t0 = it.trange ? it.trange[0] : r.tmin ?? 0, t1 = it.trange ? it.trange[1] : r.tmax ?? (isP ? 12 * Math.PI : 1);
         const n = isP ? Math.min(20000, Math.max(3000, Math.ceil(Math.abs(t1 - t0) * 300))) : it.trange ? 12000 : 3000;
         const fx = isP ? th => it.f(th / E.ANG) * Math.cos(th) : it.fx, fy = isP ? th => it.f(th / E.ANG) * Math.sin(th) : it.fy;
-        it.paths = sampleCurve(fx, fy, t0, t1, n).map(p => { for (let i = 0; i < p.length; i += 2) { p[i] = CL(sx(p[i])); p[i + 1] = CL(sy(p[i + 1])); } return p; });
+        it.paths = sampleCurve(fx, fy, t0, t1, n).map(p => { for (let i = 0; i < p.length; i += 2) { p[i] = CL(sx(p[i])); p[i + 1] = CL(sy(p[i + 1])); } return simplify(p); });
       }
-      else if (it.type === 'implicit') { it.segs = marching(it.g, mcell); it.chains = chainSegs(it.segs); }
-      else if (it.type === 'ineq') it.segs = it.bounds.map(b => { const s0 = marching(b.g, mcell); return { strict: b.strict, s: s0, c: chainSegs(s0) }; });
+      else if (it.type === 'implicit') { it.segs = marching(it.g, mcell); it.chains = chainSegs(it.segs).map(c => simplify(c, 0.25)); }
+      else if (it.type === 'ineq') it.segs = it.bounds.map(b => { const s0 = marching(b.g, mcell); return { strict: b.strict, s: s0, c: chainSegs(s0).map(c => simplify(c, 0.25)) }; });
       it._vk = ik;
     } catch (e) { it.paths = []; it._vk = null; }
   }
