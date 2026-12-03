@@ -1020,7 +1020,9 @@ function parseTokens(T, userFns) {
         A = A.map((a, i) => {
           if (!XF[n].includes(i)) return a;
           if (a.t === 'var' && userFns.has(a.n)) return { t: 'fref', n: a.n };
-          const fv = freeVars(a).vars; bv[i] = XV[n].find(c => fv.has(c)) || XV[n][0]; return a;
+          const fv = freeVars(a).vars; bv[i] = XV[n].find(c => fv.has(c)) || XV[n][0];
+          if (a.t === 'var' && a.n === bv[i] && n !== 'laplace') { const sd = XV[n][0] === 's'; throw new PErr(sd ? `Give ${n} a transfer function: define H(s)=…, then ${n}(H)` : `Give ${n} a signal: define x(t)=…, then ${n}(x, ${n === 'ifourier' ? 't' : n === 'laplace' ? 's' : n === 'conv' ? 'h, t' : 'ω'})`); }
+          return a;
         });
         return wrapPow({ t: 'fn', n, args: A, paren, bv }, pow);
       }
@@ -1866,6 +1868,7 @@ function classify(row, res, items, env) {
     for (let i = 0; i < n; i++) items.push({ ...base, type: 'param', fx: fxs[Math.min(i, fxs.length - 1)], fy: fys[Math.min(i, fys.length - 1)], sub: i });
     res.graph = true; res.domain = 't'; return;
   }
+  { const u0 = used(a); if (u0.has('t') && !u0.has('x') && !u0.has('z') && !u0.has('y')) { if (!env.setMissing(res, env.missingIn(a, new Set(['t'])))) return; res.sigVar = 't'; return pushFx('fx', mkF(a, 't'), '='); } }
   if (!env.setMissing(res, env.missingIn(a, new Set(['x', 'z'])))) return;
   if (used(a).has('z')) { if (used(a).has('x')) throw new PErr('Use either x (real graph) or z (complex function), not both'); const f = compile(a); items.push({ ...base, type: 'domain', f: (re, im) => { S.z = C(re, im); return f(S, []); } }); res.graph = true; res.complexFn = true; return; }
   if (used(a).has('x')) return pushFx('fx', mkF(a, 'x'), '=');
