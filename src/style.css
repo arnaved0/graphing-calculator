@@ -223,3 +223,8 @@ body.reverse .cb{background:#333;border-color:#555;color:#ddd}
 .base input:focus{border-bottom-color:var(--blue)}
 .base .rm,.base .add{border:0;background:none;color:#999;cursor:pointer;font:15px var(--ui);padding:0 3px;line-height:1}
 .base .rm:hover,.base .add:hover{color:var(--blue)}
+
+#settings .qrow{display:flex;align-items:center;justify-content:space-between;gap:10px}
+#settings .qrow>span{font-size:14px;color:#333}
+#settings .qrow .seg{margin:0}
+#settings .qrow .seg button{white-space:nowrap;padding:6px 14px;flex:0 0 auto}

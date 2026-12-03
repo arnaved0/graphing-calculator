@@ -13,7 +13,7 @@ let uid = 1, colorIdx = 0;
 const state = {
   rows: [], mode: '2d', title: 'Untitled Graph', edit: false,
   view: { cx: 0, cy: 0, kx: 0, ky: 0 },
-  set: { grid: true, minor: true, nums: true, xaxis: true, yaxis: true, xlabel: '', ylabel: '', xstep: '', ystep: '', arrows: false, polar: false, deg: false, projector: false, reverse: false, complex: true },
+  set: { grid: true, minor: true, nums: true, xaxis: true, yaxis: true, xlabel: '', ylabel: '', xstep: '', ystep: '', arrows: false, polar: false, deg: false, projector: false, reverse: false, complex: true, quality: 'high' },
   s3: { perspective: 0.35, axes: true, grid: true, nums: true, labels: true, box: true, mesh: false, gridType: 'cartesian', bounds: null },
 };
 const V = state.view;
@@ -133,18 +133,28 @@ function drawGrid() {
 // drop points that lie within a fraction of a pixel of the line through their neighbours: the canvas
 // strokes far fewer vertices and the curve looks the same
 function simplify(p, tol = 0.3) {
+  // Douglas–Peucker: every dropped point stays within tol pixels of the drawn line
   const n = p.length / 2; if (n < 4) return p;
-  const out = [p[0], p[1]]; let ax = p[0], ay = p[1];
-  for (let i = 1; i < n - 1; i++) {
-    const x = p[2 * i], y = p[2 * i + 1], bx = p[2 * i + 2], by = p[2 * i + 3];
-    const dx = bx - ax, dy = by - ay, L = Math.hypot(dx, dy);
-    const d = L < 1e-9 ? Math.hypot(x - ax, y - ay) : Math.abs((x - ax) * dy - (y - ay) * dx) / L;
-    if (d > tol || !(isFinite(x) && isFinite(y))) { out.push(x, y); ax = x; ay = y; }
+  const keep = new Uint8Array(n); keep[0] = keep[n - 1] = 1;
+  const stack = [0, n - 1];
+  while (stack.length) {
+    const j = stack.pop(), i = stack.pop(); if (j - i < 2) continue;
+    const ax = p[2 * i], ay = p[2 * i + 1], dx = p[2 * j] - ax, dy = p[2 * j + 1] - ay, L = Math.hypot(dx, dy);
+    let best = -1, bd = tol;
+    for (let k = i + 1; k < j; k++) {
+      const x = p[2 * k], y = p[2 * k + 1];
+      if (!(isFinite(x) && isFinite(y))) { best = k; break; }
+      const d = L < 1e-9 ? Math.hypot(x - ax, y - ay) : Math.abs((x - ax) * dy - (y - ay) * dx) / L;
+      if (d > bd) { bd = d; best = k; }
+    }
+    if (best >= 0) { keep[best] = 1; stack.push(i, best, best, j); }
   }
-  out.push(p[2 * n - 2], p[2 * n - 1]);
+  const out = []; for (let k = 0; k < n; k++) if (keep[k]) out.push(p[2 * k], p[2 * k + 1]);
   return out;
 }
-const toScreenXY = p => { for (let i = 0; i < p.length; i += 2) { p[i] = sx(p[i]); p[i + 1] = CL(sy(p[i + 1])); } return simplify(p); };
+const HQ = () => state.set.quality !== 'fast';
+const simp = p => HQ() ? simplify(p, 0.08) : simplify(p, 0.35);
+const toScreenXY = p => { for (let i = 0; i < p.length; i += 2) { p[i] = sx(p[i]); p[i + 1] = CL(sy(p[i + 1])); } return simp(p); };
 function sampleExplicit(f, u0, u1, n, k, join, lo = -Infinity, hi = Infinity) {
   const out = []; let cur = null, pu = NaN, pv = NaN;
   const du = (u1 - u0) / n;
@@ -269,7 +279,7 @@ function domainPixels(it, mode, cell, cv, j0, j1) {
 function drawDomain(it) {
   const mode = it.row.cview || 'domain';
   if (mode === 'grid') return drawGridMap(it);
-  const key = `${V.cx},${V.cy},${V.kx},${V.ky},${W},${H},${mode}`;
+  const key = `${V.cx},${V.cy},${V.kx},${V.ky},${W},${H},${mode},${state.set.quality}`;
   let dc = it._dom;
   if (!dc || dc.key !== key) {
     // coarse pass: pick the cell size from the measured cost per evaluation
@@ -280,10 +290,11 @@ function drawDomain(it) {
     dc = it._dom = { key, cell, cv };
   }
   ctx.imageSmoothingEnabled = true; ctx.drawImage(dc.cv, 0, 0, dc.cv.width * dc.cell, dc.cv.height * dc.cell);
-  if (dc.cell > 2 && !dc.refining && !interacting()) refineDomain(it, dc, mode);
+  const goal = HQ() ? 1 : 2;
+  if (dc.cell > goal && !dc.refining && !interacting()) refineDomain(it, dc, mode, goal);
 }
-function refineDomain(it, dc, mode) {
-  const cell = dc.cell > 4 ? Math.max(2, Math.ceil(dc.cell / 2.5)) : 2, cv = document.createElement('canvas');
+function refineDomain(it, dc, mode, goal = 2) {
+  const cell = dc.cell > 4 ? Math.max(goal, Math.ceil(dc.cell / 2.5)) : goal, cv = document.createElement('canvas');
   cv.width = Math.ceil(W / cell); cv.height = Math.ceil(H / cell); dc.refining = true;
   let j = 0;
   const step = () => {
@@ -354,7 +365,7 @@ function draw() {
   const x0 = mx(0), x1 = mx(W), y0 = my(H), y1 = my(0);
   const PJ = state.set.projector ? 1.6 : 1;
   // geometry is cached per item and view: redraws for hover, trace or styling reuse it
-  const live = interacting(), mcell = live ? 7 : 4, vk = `${V.cx},${V.cy},${V.kx},${V.ky},${W},${H}`;
+  const live = interacting(), hq = HQ(), mcell = hq ? (live ? 4 : 2) : (live ? 7 : 4), dens = hq ? 2.5 : 1.2, vk = `${V.cx},${V.cy},${V.kx},${V.ky},${W},${H},${state.set.quality}`;
   for (const it of vis) {
     const ik = vk + '|' + (it.row.showIm ? 1 : 0) + '|' + it.row.tmin + '|' + it.row.tmax + '|' + ((it.type === 'implicit' || it.type === 'ineq') ? mcell : '');
     if (it._vk === ik) continue;
@@ -362,19 +373,19 @@ function draw() {
     try {
       if (it.type === 'fx') {
         const showIm = (it.row.showIm || it.cplx) && it.fim;
-        it.paths = sampleExplicit(showIm ? it.fre : it.f, x0, x1, Math.ceil(W * 1.2), V.ky, it.jumps, y0 - (y1 - y0), y1 + (y1 - y0)).map(toScreenXY);
-        if (showIm) it.ipaths = sampleExplicit(it.fim, x0, x1, Math.ceil(W * 1.2), V.ky, it.jumps, y0 - (y1 - y0), y1 + (y1 - y0)).map(toScreenXY);
+        it.paths = sampleExplicit(showIm ? it.fre : it.f, x0, x1, Math.ceil(W * dens), V.ky, it.jumps, y0 - (y1 - y0), y1 + (y1 - y0)).map(toScreenXY);
+        if (showIm) it.ipaths = sampleExplicit(it.fim, x0, x1, Math.ceil(W * dens), V.ky, it.jumps, y0 - (y1 - y0), y1 + (y1 - y0)).map(toScreenXY);
       }
-      else if (it.type === 'fy') it.paths = sampleExplicit(it.f, y0, y1, Math.ceil(H * 1.2), V.kx, false, x0 - (x1 - x0), x1 + (x1 - x0)).map(p => { for (let i = 0; i < p.length; i += 2) { const u = p[i]; p[i] = CL(sx(p[i + 1])); p[i + 1] = sy(u); } return simplify(p); });
+      else if (it.type === 'fy') it.paths = sampleExplicit(it.f, y0, y1, Math.ceil(H * dens), V.kx, false, x0 - (x1 - x0), x1 + (x1 - x0)).map(p => { for (let i = 0; i < p.length; i += 2) { const u = p[i]; p[i] = CL(sx(p[i + 1])); p[i + 1] = sy(u); } return simp(p); });
       else if (it.type === 'param' || it.type === 'polar') {
         const r = it.row, isP = it.type === 'polar';
         const t0 = it.trange ? it.trange[0] : r.tmin ?? 0, t1 = it.trange ? it.trange[1] : r.tmax ?? (isP ? 12 * Math.PI : 1);
-        const n = isP ? Math.min(20000, Math.max(3000, Math.ceil(Math.abs(t1 - t0) * 300))) : it.trange ? 12000 : 3000;
+        const n = Math.round((isP ? Math.min(20000, Math.max(3000, Math.ceil(Math.abs(t1 - t0) * 300))) : it.trange ? 12000 : 3000) * (hq ? 2 : 1));
         const fx = isP ? th => it.f(th / E.ANG) * Math.cos(th) : it.fx, fy = isP ? th => it.f(th / E.ANG) * Math.sin(th) : it.fy;
-        it.paths = sampleCurve(fx, fy, t0, t1, n).map(p => { for (let i = 0; i < p.length; i += 2) { p[i] = CL(sx(p[i])); p[i + 1] = CL(sy(p[i + 1])); } return simplify(p); });
+        it.paths = sampleCurve(fx, fy, t0, t1, n).map(p => { for (let i = 0; i < p.length; i += 2) { p[i] = CL(sx(p[i])); p[i + 1] = CL(sy(p[i + 1])); } return simp(p); });
       }
-      else if (it.type === 'implicit') { it.segs = marching(it.g, mcell); it.chains = chainSegs(it.segs).map(c => simplify(c, 0.25)); }
-      else if (it.type === 'ineq') it.segs = it.bounds.map(b => { const s0 = marching(b.g, mcell); return { strict: b.strict, s: s0, c: chainSegs(s0).map(c => simplify(c, 0.25)) }; });
+      else if (it.type === 'implicit') { it.segs = marching(it.g, mcell); it.chains = chainSegs(it.segs).map(simp); }
+      else if (it.type === 'ineq') it.segs = it.bounds.map(b => { const s0 = marching(b.g, mcell); return { strict: b.strict, s: s0, c: chainSegs(s0).map(simp) }; });
       it._vk = ik;
     } catch (e) { it.paths = []; it._vk = null; }
   }
@@ -391,7 +402,7 @@ function draw() {
       }
     }
     if (it.type === 'ineq') {
-      const cell = live ? 5 : 2, fk = vk + '|' + cell + '|' + col + '|' + st.op;
+      const cell = live ? (hq ? 3 : 5) : (hq ? 1 : 2), fk = vk + '|' + cell + '|' + col + '|' + st.op;
       if (!it._fill || it._fill.k !== fk) {
         const w = Math.ceil(W / cell), h = Math.ceil(H / cell), cv = it._fill ? it._fill.cv : document.createElement('canvas'), cc = cv.getContext('2d');
         cv.width = w; cv.height = h; const img = cc.createImageData(w, h), d = img.data;
@@ -653,10 +664,11 @@ function draw3D() {
   const live = interacting(), depVal = v => { const x = E.G[v]; return typeof x === 'number' ? x : JSON.stringify(x); };
   const list = items.filter(it => it.type === '3d' && it.row).map(it => {
     const r = it.row, gi = { ...it.g }, res = results.get(it.id) || {};
-    const base = [it.id, k, r.latex, JSON.stringify(r.base || ''), (res.deps || []).map(depVal).join(','), r.tmin, r.tmax, r.umin, r.umax, r.vmin, r.vmax, r.cview, state.set.deg, state.set.complex].join('|');
+    const base = [it.id, k, r.latex, JSON.stringify(r.base || ''), (res.deps || []).map(depVal).join(','), r.tmin, r.tmax, r.umin, r.umax, r.vmin, r.vmax, r.cview, state.set.deg, state.set.complex, state.set.quality].join('|');
     const heavy = gi.type === 'implicit' || gi.type === 'surface' || gi.type === 'paramSurface';
     // a new or changed surface appears at low resolution first and sharpens a moment later
-    if (heavy && (live || !built3D.has(base))) { if (gi.type === 'implicit') gi.res = 26; else if (gi.type === 'surface') gi.res = 48; else gi.nu = gi.nv = 45; if (!live) { upgrade3D = true; pendingBuilt.push(base); } }
+    if (heavy && HQ() && !live) { if (gi.type === 'implicit') gi.res = 72; else if (gi.type === 'surface') gi.res = 144; else gi.nu = gi.nv = 130; }
+    else if (heavy && (live || !built3D.has(base))) { if (gi.type === 'implicit') gi.res = 26; else if (gi.type === 'surface') gi.res = 48; else gi.nu = gi.nv = 45; if (!live) { upgrade3D = true; pendingBuilt.push(base); } }
     else if (heavy && !live) built3D.add(base);
     const sig = [it.id, k, r.latex, JSON.stringify(r.base || ''), (res.deps || []).map(depVal).join(','), r.color, r.op3, r.lw, r.psz, r.cview, it.id === selectedId, gi.res, gi.nu, r.tmin, r.tmax, r.umin, r.umax, r.vmin, r.vmax, state.set.deg, state.set.complex, gi.type].join('|');
     if (gi.w) {
@@ -1279,7 +1291,8 @@ function buildSettings() {
       <div class="ckrow">${chk('grid', s3.grid, 'XY plane', '3')}${chk('nums', s3.nums, 'Numbers', '3')}${chk('labels', s3.labels, 'Labels', '3')}</div>
       <div class="ckrow">${chk('box', s3.box, 'Box', '3')}${chk('mesh', s3.mesh, 'Mesh', '3')}${chk('polar', s3.gridType === 'polar', 'Polar grid', '3')}</div>
       <div class="sep"></div>${toggleHTML('complex', s.complex, 'Complex Mode')}
-      <div class="sep"></div><div class="seg"><button data-a="rad" class="${s.deg ? '' : 'on'}">Radians</button><button data-a="deg" class="${s.deg ? 'on' : ''}">Degrees</button></div>`;
+      <div class="sep"></div><div class="seg"><button data-a="rad" class="${s.deg ? '' : 'on'}">Radians</button><button data-a="deg" class="${s.deg ? 'on' : ''}">Degrees</button></div>
+      <div class="sep"></div><div class="qrow"><span>Graphics</span><div class="seg"><button data-a="qfast" class="${s.quality === 'fast' ? 'on' : ''}" title="Faster drawing, slightly coarser curves">Fast</button><button data-a="qhigh" class="${s.quality !== 'fast' ? 'on' : ''}" title="Smooth curves and sharper surfaces">High quality</button></div></div>`;
     el.querySelector('[data-p]').oninput = e => { state.s3.perspective = +e.target.value; g3.setSettings({ perspective: state.s3.perspective }); saveSoon(); };
     el.querySelectorAll('[data-bd]').forEach(i => i.onchange = () => { const lo = evalConst(el.querySelector('[data-bd=lo]').value), hi = evalConst(el.querySelector('[data-bd=hi]').value); if (isFinite(lo) && isFinite(hi) && hi > lo) { g3.setBounds({ xmin: lo, xmax: hi, ymin: lo, ymax: hi, zmin: lo, zmax: hi }); save3(); requestDraw(); } });
     el.querySelectorAll('[data-3]').forEach(c => c.onchange = () => { const k = c.dataset['3']; if (k === 'polar') state.s3.gridType = c.checked ? 'polar' : 'cartesian'; else state.s3[k] = c.checked; g3.setSettings(state.s3); saveSoon(); });
@@ -1297,7 +1310,8 @@ function buildSettings() {
       <div class="axrow">${chk('yaxis', s.yaxis, 'Y-Axis')}<label class="fl"><span>Label</span><input data-l="ylabel" placeholder='e.g. "y"' value="${esc(s.ylabel)}"></label></div>
       <div class="axrow2"><span class="rng"><input data-w="ymin" aria-label="y minimum"><span>≤ <i>y</i> ≤</span><input data-w="ymax" aria-label="y maximum"></span><label>Step: <input data-l="ystep" value="${esc(s.ystep)}"></label></div>
       <div class="sep"></div>${toggleHTML('complex', s.complex, 'Complex Mode')}
-      <div class="sep"></div><div class="seg"><button data-a="rad" class="${s.deg ? '' : 'on'}">Radians</button><button data-a="deg" class="${s.deg ? 'on' : ''}">Degrees</button></div>`;
+      <div class="sep"></div><div class="seg"><button data-a="rad" class="${s.deg ? '' : 'on'}">Radians</button><button data-a="deg" class="${s.deg ? 'on' : ''}">Degrees</button></div>
+      <div class="sep"></div><div class="qrow"><span>Graphics</span><div class="seg"><button data-a="qfast" class="${s.quality === 'fast' ? 'on' : ''}" title="Faster drawing, slightly coarser curves">Fast</button><button data-a="qhigh" class="${s.quality !== 'fast' ? 'on' : ''}" title="Smooth curves and sharper surfaces">High quality</button></div></div>`;
     el.querySelectorAll('[data-gt]').forEach(b => b.onclick = () => { s.polar = b.dataset.gt === 'polar'; buildSettings(); requestDraw(); saveSoon(); });
     el.querySelectorAll('[data-a=small],[data-a=large]').forEach(b => b.onclick = () => { s.projector = b.dataset.a === 'large'; buildSettings(); requestDraw(); saveSoon(); });
     el.querySelectorAll('[data-w]').forEach(inp => {
@@ -1316,6 +1330,7 @@ function buildSettings() {
   el.querySelectorAll('[data-s]').forEach(c => c.onchange = () => { s[c.dataset.s] = c.checked; document.body.classList.toggle('reverse', s.reverse); requestDraw(); saveSoon(); });
   el.querySelectorAll('[data-st]').forEach(c => c.onclick = () => { const k = c.dataset.st; s[k] = !s[k]; c.classList.toggle('on', s[k]); refresh(); });
   el.querySelectorAll('[data-a=rad],[data-a=deg]').forEach(b => b.onclick = () => { s.deg = b.dataset.a === 'deg'; buildSettings(); refresh(); });
+  el.querySelectorAll('[data-a=qfast],[data-a=qhigh]').forEach(b => b.onclick = () => { s.quality = b.dataset.a === 'qfast' ? 'fast' : 'high'; buildSettings(); requestDraw(); saveSoon(); });
 }
 function syncWindowInputs(force) {
   const el = $('#settings'); if (el.hidden || state.mode === '3d') return;
