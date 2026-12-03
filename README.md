@@ -7,6 +7,8 @@ A Desmos-style graphing calculator built from scratch. It runs in the browser, w
 
 ## Features
 
+**New in v2.1:** full CAS behaviour — letters you haven't defined give algebraic answers (f(a+b) → a²+2ab+b²+3a+3b), closed-form sums (Σ1/n⁴ = π⁴/90, Σ1/n³ = ζ(3), Faulhaber sums to N, telescoping and geometric series), exact definite integrals and limits, exact complex results (√−9+√12 = 2√3+3i), and typing shortcuts sqrt → √, inf → ∞, -> → →.
+
 **New in v2:** limits (including at ∞ and one-sided), infinite sums and products, improper integrals; exact / fraction / decimal answers (π²/6, √π, ½…); a CAS that simplifies, expands, factors, differentiates and finds indefinite integrals and shows the formula next to the expression; nth derivatives in every notation (f′, f″, f⁽ⁿ⁾(x), dⁿ/dxⁿ) usable inside sums, e.g. Taylor series; complex numbers and complex mode with domain colouring, phase, modulus, real/imaginary and grid-map views of f(z); linear algebra (matrices, det, inverse, transpose, rref, eigenvalues, dot/cross products, vectors, and `transform(A)` to visualise a matrix); a full 3D grapher (surfaces, implicit surfaces, space curves, parametric surfaces, spherical ρ=f(θ,φ) and cylindrical r=f(θ,z) / z=f(r,θ), vectors, planes); polar grid; edit-list mode, Desmos-style settings, style menu and keypad.
 
 

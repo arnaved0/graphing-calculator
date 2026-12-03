@@ -346,6 +346,7 @@ def('angle', [2, 2], 'l', (a, b) => { const u = vecArr(a), v = vecArr(b); if (!u
 def('vector', [1, 2], 'l', (a, b) => { if (b === undefined) { b = a; a = a instanceof Pt && a.z !== undefined ? new Pt(0, 0, 0) : new Pt(0, 0); } return bc2((p, q) => (p instanceof Pt && q instanceof Pt) ? new Vec(p, q) : NaN, a, b); });
 def('transform', [1, 1], 'l', A => isM(A) && A.r === A.c && (A.r === 2 || A.r === 3) ? new Xform(A) : NaN);
 def('simplify expand factor', [1, 1], 'l', a => a);
+def('zeta', [1, 1], 's', s => { if (E.cas && E.cas.zeta) return E.cas.zeta(s); if (!(s > 1)) return NaN; let t = 0; for (let n = 1; n < 2e5; n++) t += Math.pow(n, -s); return t; });
 const INVERSE = { sin: 'arcsin', cos: 'arccos', tan: 'arctan', sec: 'arcsec', csc: 'arccsc', cot: 'arccot', sinh: 'arcsinh', cosh: 'arccosh', tanh: 'arctanh', sech: 'arcsech', csch: 'arccsch', coth: 'arccoth' };
 const FN_NAMES = Object.keys(FN).filter(n => n !== 'logbase' && n !== 'factorial' && n !== 'gamma');
 E.FN_NAMES = FN_NAMES;
@@ -788,11 +789,28 @@ function integrate(f, a, b) {
   if (!isFinite(a) || !isFinite(b)) {
     if (a === -Infinity && b === Infinity) return integrate(f, -Infinity, 0) + integrate(f, 0, Infinity);
     const s = Math.max(1, Math.abs(isFinite(a) ? a : b));
-    if (b === Infinity) return gl(t => { const x = a + s * t / (1 - t); return f(x) * s / ((1 - t) ** 2); }, 0, 1 - 1e-12, 48);
-    if (a === -Infinity) return gl(t => { const x = b - s * t / (1 - t); return f(x) * s / ((1 - t) ** 2); }, 0, 1 - 1e-12, 48);
+    if (b === Infinity) return tanhSinh(t => { const x = a + s * t / (1 - t); return f(x) * s / ((1 - t) ** 2); }, 0, 1);
+    if (a === -Infinity) return tanhSinh(t => { const x = b - s * t / (1 - t); return f(x) * s / ((1 - t) ** 2); }, 0, 1);
     return NaN;
   }
-  return gl(f, a, b, 12);
+  return tanhSinh(f, a, b);
+}
+// double-exponential (tanh-sinh) quadrature: robust to endpoint singularities such as ln x or 1/sqrt(x) at 0
+function tanhSinh(f, a, b) {
+  const c = (a + b) / 2, d = (b - a) / 2, HP = Math.PI / 2;
+  const level = h => {
+    let s = 0;
+    for (let t = -3.2; t <= 3.2 + 1e-12; t += h) {
+      const u = HP * Math.sinh(t), ch = Math.cosh(u), x = Math.tanh(u), w = HP * Math.cosh(t) / (ch * ch);
+      if (w < 1e-300) continue;
+      const xx = c + d * x; if (xx <= a || xx >= b) continue;
+      const v = f(xx); if (typeof v === 'number' && isFinite(v)) s += w * v;
+    }
+    return s * h * d;
+  };
+  let prev = level(1 / 8), cur = level(1 / 16);
+  if (Math.abs(cur - prev) > 1e-11 * Math.max(1, Math.abs(cur))) { prev = cur; cur = level(1 / 32); if (Math.abs(cur - prev) > 1e-11 * Math.max(1, Math.abs(cur))) cur = level(1 / 64); }
+  return cur;
 }
 function gl(f, a, b, m) {
   const h = (b - a) / m; let s = 0;
@@ -1304,8 +1322,22 @@ function analyze(rows, opts = {}) {
     try { (E.mode === '3d' ? classify3D : classify)(row, res, items, { varDefs, setMissing, missingIn, evalVar }); }
     catch (e) { res.error = e instanceof PErr ? e.message : String(e.message || e); }
     if (!res.error && E.cas) {
-      try { const sy = symbolicOf(res); if (sy) res.sym = sy; } catch (e) { }
-      try { if (typeof res.value === 'number' && isFinite(res.value) && !res.slider) { const ex = E.cas.evalExact(res.kind === 'vardef' ? res.body : res.ast); res.exact = ex && ex.latex; res.frac = E.cas.fraction(res.value); } } catch (e) { }
+      try { const sy = symbolicOf(res, varDefs); if (sy) res.sym = sy; } catch (e) { }
+      try { if (typeof res.value === 'number' && isFinite(res.value) && !res.slider) { res.exact = exactOf(res, varDefs, res.value); res.frac = E.cas.fraction(res.value); } } catch (e) { }
+      try {
+        if (isC(res.value) && isFinite(res.value.re) && isFinite(res.value.im)) {
+          const part = v => Math.abs(v) < 1e-14 ? null : (E.cas.exactNumber(Math.abs(v)) || null);
+          const re = part(res.value.re), im = part(res.value.im);
+          if ((re || Math.abs(res.value.re) < 1e-14) && im) {
+            const imL = im === '1' ? 'i' : /[+-]/.test(im.slice(1)) ? `\\left(${im}\\right)i` : `${im}i`;
+            res.exact = (re ? (res.value.re < 0 ? '-' : '') + re : '') + (res.value.im < 0 ? '-' : re ? '+' : '') + imL;
+          }
+        }
+      } catch (e) { }
+    }
+    // CAS: undefined variables give an algebraic answer instead of an error (sliders are still offered)
+    if (res.error && res.missing && res.missing.length && E.cas && res.ast && res.kind !== 'reg' && res.kind !== 'fndef' && res.kind !== 'vardef' && !(res.ast.t === 'cmp') && res.ast.t !== 'tuple') {
+      try { const sy = freeSymbolic(res, varDefs); if (sy) { res.sym = sy; res.symFree = true; res.cerr = res.error; delete res.error; } } catch (e) { }
     }
   }
   for (const row of rows) if (row.type === 'table') {
@@ -1470,36 +1502,109 @@ function classify3D(row, res, items, env) {
   res.value = v;
 }
 function hasSym(n) { let f = false; const w = m => { if (!m || typeof m !== 'object' || f) return; if (m.t === 'deriv' || (m.t === 'integral' && m.lo === null) || (m.t === 'call' && (m.primes || m.ord)) || (m.t === 'fn' && ['simplify', 'expand', 'factor'].includes(m.n))) f = true; children(m).forEach(w); }; w(n); return f; }
-function symbolicOf(res) {
-  let node = res.kind === 'fndef' || res.kind === 'vardef' ? res.body : res.ast;
-  if (!node || res.kind === 'reg') return null;
-  let lhs = null;
-  if (node.t === 'cmp' && node.ops.length === 1 && node.ops[0] === '=') { lhs = node.items[0]; node = node.items[1]; }
-  if (!hasSym(node)) return null;
-  let indefinite = false, depth = 0;
+// Symbolic evaluation: inline user functions and constant variable definitions, then let the CAS
+// do derivatives, antiderivatives, closed-form sums, exact definite integrals and limits.
+function symbolicTransform(node, varDefs) {
+  const C = E.cas; let indefinite = false, unresolved = false, depth = 0; const inl = new Set();
+  const ordOf = o => { S.x = NaN; const kv = compile(o)(S, []); if (!Number.isFinite(kv)) throw new Error('order'); return Math.round(kv); };
   const X = n => {
     if (!n || typeof n !== 'object') return n;
-    if (++depth > 400) throw new Error('too deep');
+    if (++depth > 3000) throw new Error('too deep');
     switch (n.t) {
-      case 'deriv': { let k = 1; if (n.ord) { S.x = NaN; const kv = compile(n.ord)(S, []); if (!Number.isFinite(kv)) throw new Error('order'); k = Math.round(kv); } let d = X(n.a); for (let j = 0; j < k; j++) d = E.cas.derivative(d, n.v); return d; }
-      case 'integral': if (n.lo === null) { const b = X(n.body), r = E.cas.integrate(b, n.v); if (!r) throw new Error('no antiderivative'); indefinite = true; return r; } break;
+      case 'var': {
+        const d = varDefs && varDefs.get(n.n);
+        if (d && d.kind === 'expr' && !inl.has(n.n)) { const v = G[n.n]; if (num(v) || isC(v)) { inl.add(n.n); const r = { t: 'group', a: X(clone(d.body)) }; inl.delete(n.n); return r; } }
+        return n;
+      }
+      case 'deriv': { const k = n.ord ? ordOf(n.ord) : 1; let d = X(n.a); for (let j = 0; j < k; j++) d = C.derivative(d, n.v); if (!d) throw new Error('d'); return d; }
+      case 'integral': {
+        if (n.lo === null) { const b = X(n.body), r = C.integrate(b, n.v); if (!r) throw new Error('no antiderivative'); indefinite = true; return r; }
+        const b = X(n.body), lo = X(n.lo), hi = X(n.hi);
+        const r = C.definiteIntegral ? C.definiteIntegral(b, n.v, lo, hi) : null;
+        if (r) return r; unresolved = true; return { ...n, body: b, lo, hi };
+      }
+      case 'sum': {
+        const b = X(n.body), lo = X(n.lo), hi = X(n.hi);
+        const r = !n.prod && C.sumClosedForm ? C.sumClosedForm(b, n.v, lo, hi) : null;
+        if (r) return r; unresolved = true; return { ...n, body: b, lo, hi };
+      }
+      case 'lim': {
+        const a = X(n.a), to = X(n.to);
+        const r = C.limit ? C.limit(a, n.v, to, n.side || 0) : null;
+        if (r) return r; unresolved = true; return { ...n, a, to };
+      }
       case 'call': {
         const def = DEFS[n.n]; if (!def) return n;
-        let k = n.primes || 0; if (n.ord) { S.x = NaN; const kv = compile(n.ord)(S, []); if (!Number.isFinite(kv)) throw new Error('order'); k = Math.round(kv); }
-        let body = def.body; for (let j = 0; j < k; j++) body = E.cas.derivative(body, def.params[0]);
+        const k = n.ord ? ordOf(n.ord) : (n.primes || 0);
+        let body = def.body; for (let j = 0; j < k; j++) body = C.derivative(body, def.params[0]);
+        if (!body) throw new Error('d');
         return X(subst(body, new Map(def.params.map((p, i) => [p, { t: 'group', a: X(n.args[i]) }]))));
       }
-      case 'fn': if (n.n === 'simplify') return E.cas.simplify(X(n.args[0])); if (n.n === 'expand') return E.cas.expand(X(n.args[0])); if (n.n === 'factor') return E.cas.factor(X(n.args[0])); break;
+      case 'fn': if (n.n === 'simplify') return C.simplify(X(n.args[0])); if (n.n === 'expand') return C.expand(X(n.args[0])); if (n.n === 'factor') return C.factor(X(n.args[0])); break;
+      case 'nd': unresolved = true; break;
     }
     const o = { ...n };
-    for (const k of ['a', 'b', 'body', 'lo', 'hi', 'to', 'def']) if (n[k] && typeof n[k] === 'object') o[k] = X(n[k]);
+    for (const k of ['a', 'b', 'body', 'lo', 'hi', 'to', 'def', 'i', 'ord']) if (n[k] && typeof n[k] === 'object') o[k] = X(n[k]);
     if (n.args) o.args = n.args.map(X); if (n.items) o.items = n.items.map(X);
     if (n.cases) o.cases = n.cases.map(c => ({ c: X(c.c), v: c.v ? X(c.v) : null }));
     return o;
   };
-  const r = E.cas.simplify(X(node)); if (!r) return null;
-  const lx = E.cas.toLatex(r); if (!lx) return null;
-  return lx + (indefinite ? '+C' : '');
+  const r = C.simplify(X(node)); if (!r) return null;
+  return { ast: r, indefinite, unresolved };
+}
+const UNRESOLVED_T = new Set(['sum', 'integral', 'lim', 'deriv', 'nd', 'index', 'list', 'range', 'tuple', 'method', 'member', 'pw']);
+function fullyResolved(n) { let ok = true; const w = m => { if (!m || typeof m !== 'object' || !ok) return; if (UNRESOLVED_T.has(m.t) || (m.t === 'fn' && !FN[m.n] && m.n !== 'zeta')) ok = false; children(m).forEach(w); }; w(n); return ok; }
+function rowExpr(res) {
+  let node = res.kind === 'fndef' || res.kind === 'vardef' ? res.body : res.ast;
+  if (!node || res.kind === 'reg') return null;
+  if (node.t === 'cmp' && node.ops.length === 1 && node.ops[0] === '=') node = node.items[1];
+  return node;
+}
+function symbolicOf(res, varDefs) {
+  const node = rowExpr(res); if (!node || !hasSym(node)) return null;
+  const t = symbolicTransform(node, null); if (!t || !fullyResolved(t.ast)) return null;
+  const lx = E.cas.toLatex(t.ast); if (!lx) return null;
+  return prettySum(lx) + (t.indefinite ? '+C' : '');
+}
+// exact form of a constant row: symbolic route first (checked numerically), then numeric recognition
+function exactOf(res, varDefs, value) {
+  const node = rowExpr(res);
+  if (node) {
+    try {
+      const t = symbolicTransform(node, varDefs);
+      if (t && fullyResolved(t.ast) && ![...freeVars(t.ast).vars].some(v => !CONSTS.has(v))) {
+        S.x = S.y = NaN; const v2 = compile(t.ast)(S, []);
+        if (num(v2) && Math.abs(v2 - value) <= 1e-9 * Math.max(1, Math.abs(value))) {
+          const lx = E.cas.toLatex(t.ast);
+          if (lx && !/\\(sum|int|lim)/.test(lx)) { if (!/\\(sin|cos|tan|sec|csc|cot|arc|operatorname)/.test(lx)) return prettySum(lx); const en = E.cas.exactNumber(value); return prettySum(en || lx); }
+        }
+      }
+    } catch (e) { }
+  }
+  return prettySum(E.cas.exactNumber(value));
+}
+// algebraic answer for an expression whose variables aren't defined (f(a+b) -> a²+2ab+b²)
+function freeSymbolic(res, varDefs) {
+  const node = rowExpr(res); if (!node) return null;
+  const t = symbolicTransform(node, varDefs); if (!t || !fullyResolved(t.ast)) return null;
+  let lx = E.cas.toLatex(t.ast); if (!lx) return null;
+  try { const e = E.cas.expand(t.ast), le = e && E.cas.toLatex(e); if (le && le.length <= lx.length * 3 && !/\\frac\{[^}]*\}\{[^}]*[a-z]/.test(le)) lx = le; } catch (e) { }
+  return prettySum(lx) + (t.indefinite ? '+C' : '');
+}
+// move a leading negative term behind the first positive one: -\frac{a}{4}+\frac{b}{4} -> \frac{b}{4}-\frac{a}{4}
+function prettySum(lx) {
+  if (!lx || lx[0] !== '-') return lx;
+  const terms = []; let d = 0, start = 0;
+  for (let i = 0; i < lx.length; i++) {
+    const c = lx[i];
+    if (c === '{' || c === '(' || c === '[') d++; else if (c === '}' || c === ')' || c === ']') d--;
+    else if (lx.startsWith('\\left', i)) { d++; i += 4; } else if (lx.startsWith('\\right', i)) { d--; i += 5; }
+    else if ((c === '+' || c === '-') && d === 0 && i > 0) { terms.push(lx.slice(start, i)); start = i; }
+  }
+  terms.push(lx.slice(start));
+  const k = terms.findIndex(t => t[0] === '+'); if (k < 0) return lx;
+  const pos = terms[k].slice(1); terms.splice(k, 1);
+  return pos + terms.join('');
 }
 function pushPoints(res, base, items, v, node) {
   const pts = (isArr(v) ? v : [v]).filter(p => p instanceof Pt);

@@ -115,5 +115,151 @@ t('unknown nodes untouched', () => {
 t('simplify user call', () => { const s = C.simplify(P('f\\left(x\\right)+f\\left(x\\right)')); assert.strictEqual(L(s), '2f\\left(x\\right)'); });
 t('never throws on garbage', () => { C.exactNumber('x'); C.fraction(NaN); C.evalExact(undefined); C.toLatex(undefined); });
 
+
+/* ---------- round 2: multivariate algebra ---------- */
+const NUM = v => ({ t: 'num', v, s: String(v) }), INFA = { t: 'num', v: Infinity, s: '∞' }, NINFA = { t: 'num', v: -Infinity, s: '-∞' };
+const ABV = { a: 1.3, b: -0.7, c: 0.4, y: 0.9 };
+function evG(ast, x = 0.7, ex = {}) { Object.assign(E.G, ex); try { return ev(ast, x, ex); } finally { for (const k in ex) delete E.G[k]; } }
+function evAt(ast, x = 0.7) { return evG(ast, x, ABV); }
+const nval = ast => C._.numEval(C._.simp(C._.fromAst(ast)), {});
+const mvCases = [
+  ['expand', '\\left(a+b\\right)^{3}', 'a^{3}+3a^{2}b+3ab^{2}+b^{3}'],
+  ['simplify', '\\frac{a^2-b^2}{a-b}', 'a+b'],
+  ['simplify', '\\sin^{2}\\left(a\\right)+\\cos^{2}\\left(a\\right)', '1'],
+  ['simplify', 'e^{\\ln\\left(ab\\right)}', 'ab'],
+  ['simplify', '\\left(2a\\right)\\left(3b\\right)', '6ab'],
+  ['simplify', '\\frac{a^3-b^3}{a-b}', 'a^{2}+ab+b^{2}'],
+  ['simplify', '\\frac{x^2y+xy^2}{x+y}', 'xy'],
+  ['factor', 'x^2-y^2', '\\left(x-y\\right)\\left(x+y\\right)'],
+  ['factor', 'a^2+2ab+b^2', '\\left(a+b\\right)^{2}'],
+  ['factor', 'x^2-5xy+6y^2', '\\left(x-3y\\right)\\left(x-2y\\right)'],
+];
+for (const [op, inp, want] of mvCases) t(`${op} ${inp}`, () => { const a = P(inp), r = C[op](a); assert.strictEqual(L(r), want); assert.ok(near(evAt(a), evAt(r), 1e-10)); });
+t('multivariate ordering alphabetical then degree', () => assert.strictEqual(L(C.expand(P('\\left(b+a+c\\right)^{2}'))), 'a^{2}+2ab+2ac+b^{2}+2bc+c^{2}'));
+t('f(a+b) style substitution expands', () => assert.strictEqual(L(C.expand(P('\\left(a+b\\right)^{2}+3\\left(a+b\\right)'))), 'a^{2}+2ab+b^{2}+3a+3b'));
+t('3-var degree-6 polynomial under 50ms', () => {
+  const a = P('\\left(x+2y-z\\right)^{6}'); const t0 = Date.now(); const ex = C.expand(a); const sm = C.simplify(ex); const dt = Date.now() - t0;
+  assert.ok(dt < 50, dt + 'ms'); assert.ok(near(evG(a, 0.7, { y: 0.4, z: -0.3 }), evG(sm, 0.7, { y: 0.4, z: -0.3 }), 1e-10));
+});
+
+/* ---------- round 2: sums ---------- */
+const sumCases = [ // body, lo, hi, latex, numeric value
+  ['\\frac{1}{n^{4}}', 1, INFA, '\\frac{\\pi^{4}}{90}', Math.PI ** 4 / 90],
+  ['\\frac{1}{n^{6}}', 1, INFA, '\\frac{\\pi^{6}}{945}', Math.PI ** 6 / 945],
+  ['\\frac{1}{n^{2}}', 2, INFA, '\\frac{\\pi^{2}}{6}-1', Math.PI ** 2 / 6 - 1],
+  ['\\frac{1}{n^{3}}', 1, INFA, '\\zeta\\left(3\\right)', 1.2020569031595942],
+  ['\\frac{\\left(-1\\right)^{n+1}}{n}', 1, INFA, '\\ln\\left(2\\right)', Math.LN2],
+  ['\\frac{\\left(-1\\right)^{n+1}}{n^{2}}', 1, INFA, '\\frac{\\pi^{2}}{12}', Math.PI ** 2 / 12],
+  ['\\frac{\\left(-1\\right)^{n}}{2n+1}', 0, INFA, '\\frac{\\pi}{4}', Math.PI / 4],
+  ['\\frac{1}{\\left(2n+1\\right)^{2}}', 0, INFA, '\\frac{\\pi^{2}}{8}', Math.PI ** 2 / 8],
+  ['\\frac{\\left(-1\\right)^{n}}{\\left(2n+1\\right)^{2}}', 0, INFA, 'G', 0.915965594177219],
+  ['\\frac{1}{2^{n}}', 0, INFA, '2', 2],
+  ['\\frac{n}{2^{n}}', 1, INFA, '2', 2],
+  ['\\frac{1}{n2^{n}}', 1, INFA, '\\ln\\left(2\\right)', Math.LN2],
+  ['\\frac{1}{n!}', 0, INFA, 'e', Math.E],
+  ['\\frac{1}{n\\left(n+1\\right)}', 1, INFA, '1', 1],
+  ['\\frac{1}{n^{2}-1}', 2, INFA, '\\frac{3}{4}', 0.75],
+  ['\\frac{1}{4n^{2}-1}', 1, INFA, '\\frac{1}{2}', 0.5],
+  ['\\frac{1}{n^{2}}', 1, 10, '\\frac{1968329}{1270080}', 1968329 / 1270080],
+];
+for (const [b, lo, hi, want, v] of sumCases) t(`sum ${b} from ${lo}`, () => {
+  const r = C.sumClosedForm(P(b), 'n', NUM(lo), typeof hi === 'number' ? NUM(hi) : hi); assert.strictEqual(L(r), want); assert.ok(near(nval(r), v, 1e-10), nval(r) + ' vs ' + v);
+});
+t('sum of x^n/n! = e^x, cos, sin series', () => {
+  const cases = [['\\frac{x^{n}}{n!}', Math.exp], ['\\frac{\\left(-1\\right)^{n}x^{2n}}{\\left(2n\\right)!}', Math.cos], ['\\frac{\\left(-1\\right)^{n}x^{2n+1}}{\\left(2n+1\\right)!}', Math.sin], ['\\frac{x^{n}}{n!}', null, 1]];
+  for (const [b, f, lo = 0] of cases) { const r = C.sumClosedForm(P(b), 'n', NUM(lo), INFA); assert.ok(r, b); for (const x of XS) assert.ok(near(ev(r, x), f ? f(x) : Math.exp(x) - 1, 1e-10), b + ' ' + L(r)); }
+});
+t('geometric with symbolic ratio and bound', () => {
+  const r = C.sumClosedForm(P('r^{n}'), 'n', NUM(0), INFA); assert.ok(near(evG(r, 0, { r: 0.3 }), 1 / 0.7, 1e-10), L(r));
+  const r2 = C.sumClosedForm(P('r^{n}'), 'n', NUM(0), P('N')); assert.ok(near(evG(r2, 0, { r: 0.3, N: 5 }), (1 - 0.3 ** 6) / 0.7, 1e-10), L(r2));
+});
+t('Faulhaber with symbolic N', () => {
+  for (let p = 1; p <= 10; p++) { const r = C.sumClosedForm(P(`n^{${p}}`), 'n', NUM(1), P('N')); assert.ok(r, 'p=' + p); let s = 0; for (let n = 1; n <= 7; n++) s += n ** p; assert.ok(near(evG(r, 0, { N: 7 }), s, 1e-10), p + ': ' + L(r)); }
+  assert.strictEqual(L(C.sumClosedForm(P('n^{2}'), 'n', NUM(1), P('N'))), '\\frac{N^{3}}{3}+\\frac{N^{2}}{2}+\\frac{N}{6}');
+  const r = C.sumClosedForm(P('2n+1'), 'n', NUM(1), P('N')); assert.strictEqual(L(r), 'N^{2}+2N');
+});
+t('divergent sums give infinity', () => { assert.strictEqual(L(C.sumClosedForm(P('\\frac{1}{n}'), 'n', NUM(1), INFA)), '\\infty'); assert.strictEqual(C.sumClosedForm(P('\\frac{1}{n}'), 'n', NUM(1), INFA).v, Infinity); });
+t('numeric zeta', () => { assert.ok(near(C.zeta(3), 1.2020569031595942, 1e-12)); assert.ok(near(C.zeta(2), Math.PI ** 2 / 6, 1e-12)); assert.ok(near(C.zeta(5), 1.0369277551433699, 1e-12)); });
+t('unknown sums return null without throwing', () => { assert.strictEqual(C.sumClosedForm(P('\\frac{1}{n^{n}}'), 'n', NUM(1), INFA), null); assert.strictEqual(C.sumClosedForm(null, 'n', NUM(1), INFA), null); });
+
+/* ---------- round 2: definite integrals ---------- */
+const defCases = [
+  ['e^{-x^{2}}', NINFA, INFA, '\\sqrt{\\pi}', Math.sqrt(Math.PI)],
+  ['e^{-x^{2}}', NUM(0), INFA, '\\frac{\\sqrt{\\pi}}{2}', Math.sqrt(Math.PI) / 2],
+  ['x^{3}e^{-x}', NUM(0), INFA, '6', 6],
+  ['x^{2}e^{-2x}', NUM(0), INFA, '\\frac{1}{4}', 0.25],
+  ['\\frac{\\sin\\left(x\\right)}{x}', NUM(0), INFA, '\\frac{\\pi}{2}', Math.PI / 2],
+  ['\\ln\\left(x\\right)', NUM(0), NUM(1), '-1', -1],
+  ['x^{3}\\cos\\left(x\\right)', NUM(-2), NUM(2), '0', 0],
+  ['x^{2}', NUM(0), NUM(3), '9', 9],
+  ['\\frac{1}{1+x^{2}}', NINFA, INFA, '\\pi', Math.PI],
+  ['\\frac{1}{x^{2}}', NUM(1), INFA, '1', 1],
+  ['e^{-x}', NUM(0), INFA, '1', 1],
+  ['\\frac{1}{\\sqrt{x}}', NUM(0), NUM(1), '2', 2],
+];
+for (const [b, lo, hi, want, v] of defCases) t(`definite ${b}`, () => { const r = C.definiteIntegral(P(b), 'x', lo, hi); assert.strictEqual(L(r), want); assert.ok(near(ev(r), v, 1e-10)); });
+t('definite sin over [0, pi]', () => assert.strictEqual(L(C.definiteIntegral(P('\\sin\\left(x\\right)'), 'x', NUM(0), P('\\pi'))), '2'));
+t('definite with symbolic bound', () => assert.strictEqual(L(C.definiteIntegral(P('t^{2}'), 't', NUM(0), P('b'))), '\\frac{b^{3}}{3}'));
+t('divergent / singular integrals', () => {
+  assert.strictEqual(C.definiteIntegral(P('\\frac{1}{x}'), 'x', NUM(1), INFA).v, Infinity);
+  assert.strictEqual(C.definiteIntegral(P('\\frac{1}{x}'), 'x', NUM(-1), NUM(1)), null);
+  assert.strictEqual(C.definiteIntegral(P('\\tan\\left(x\\right)'), 'x', NUM(0), P('\\pi')), null);
+});
+
+/* ---------- round 2: limits ---------- */
+const limCases = [
+  ['\\left(1+\\frac{a}{x}\\right)^{x}', INFA, 0, 'e^{a}'],
+  ['\\left(1+x\\right)^{\\frac{1}{x}}', NUM(0), 0, 'e'],
+  ['\\frac{\\sin\\left(x\\right)}{x}', NUM(0), 0, '1'],
+  ['\\frac{e^{x}-1}{x}', NUM(0), 0, '1'],
+  ['x^{3}e^{-x}', INFA, 0, '0'],
+  ['\\frac{\\ln\\left(x\\right)}{\\sqrt{x}}', INFA, 0, '0'],
+  ['x^{3}-x', INFA, 0, '\\infty'],
+  ['x^{3}-x', NINFA, 0, '-\\infty'],
+  ['\\frac{3x^{2}+1}{2x^{2}-x}', INFA, 0, '\\frac{3}{2}'],
+  ['\\frac{1}{x}', NUM(0), 1, '\\infty'],
+  ['\\frac{1}{x}', NUM(0), -1, '-\\infty'],
+  ['\\frac{x^{2}-1}{x-1}', NUM(1), 0, '2'],
+  ['\\frac{1-\\cos\\left(x\\right)}{x^{2}}', NUM(0), 0, '\\frac{1}{2}'],
+  ['x\\ln\\left(x\\right)', NUM(0), 1, '0'],
+  ['x^{x}', NUM(0), 1, '1'],
+  ['\\arctan\\left(x\\right)', INFA, 0, '\\frac{\\pi}{2}'],
+];
+for (const [b, to, side, want] of limCases) t(`limit ${b}`, () => assert.strictEqual(L(C.limit(P(b), 'x', to, side)), want));
+t('two-sided limit that does not exist is null', () => assert.strictEqual(C.limit(P('\\frac{1}{x}'), 'x', NUM(0)), null));
+t('limit returns infinite num node', () => assert.strictEqual(C.limit(P('x^{2}'), 'x', INFA).v, Infinity));
+
+/* ---------- round 2: exact evaluation ---------- */
+const exCases = [
+  ['\\sin\\left(\\frac{\\pi}{12}\\right)', (Math.sqrt(6) - Math.sqrt(2)) / 4], ['\\cos\\left(\\frac{5\\pi}{6}\\right)', -Math.sqrt(3) / 2],
+  ['\\tan\\left(\\frac{\\pi}{8}\\right)', Math.SQRT2 - 1], ['\\arctan\\left(1\\right)', Math.PI / 4], ['\\ln\\left(e^{3}\\right)', 3],
+  ['\\sqrt{12}', 2 * Math.sqrt(3)], ['e^{\\ln5}', 5], ['\\left(1+\\sqrt{2}\\right)^{2}', 3 + 2 * Math.SQRT2],
+  ['\\cos\\left(\\frac{\\pi}{5}\\right)', (1 + Math.sqrt(5)) / 4], ['\\sin\\left(\\frac{\\pi}{10}\\right)', (Math.sqrt(5) - 1) / 4],
+  ['\\sin\\left(\\frac{\\pi}{5}\\right)', Math.sin(Math.PI / 5)], ['\\cos\\left(\\frac{\\pi}{8}\\right)', Math.cos(Math.PI / 8)],
+  ['\\sum_{n=1}^{\\infty}\\frac{1}{n^{4}}', Math.PI ** 4 / 90], ['\\int_{0}^{\\infty}e^{-x^{2}}dx', Math.sqrt(Math.PI) / 2],
+  ['\\lim_{x\\to\\infty}\\frac{2x+1}{x}', 2], ['\\sum_{n=1}^{\\infty}\\frac{1}{n^{3}}', 1.2020569031595942],
+];
+for (const [inp, v] of exCases) t('evalExact ' + inp, () => {
+  const r = C.evalExact(P(inp)); assert.ok(r.latex && !/\d\.\d/.test(r.latex), r.latex);
+  const back = E.parse(r.latex, new Set()); const bv = /zeta/.test(r.latex) ? C.zeta(3) : ev(back); assert.ok(near(bv, v, 1e-10), r.latex + ' = ' + bv);
+});
+t('evalExact specific forms', () => {
+  assert.strictEqual(C.evalExact(P('\\left(1+\\sqrt{2}\\right)^{2}')).latex, '2\\sqrt{2}+3');
+  assert.strictEqual(C.evalExact(P('\\tan\\left(\\frac{\\pi}{8}\\right)')).latex, '\\sqrt{2}-1');
+  assert.strictEqual(C.evalExact(P('\\sum_{n=1}^{\\infty}\\frac{1}{n}')).latex, '\\infty');
+});
+
+/* ---------- round 2: exactNumber ---------- */
+const exNums = [
+  [Math.PI ** 4 / 90, '\\frac{\\pi^{4}}{90}'], [Math.PI * Math.sqrt(3), '\\sqrt{3}\\pi'], [Math.sqrt(2) / Math.PI, '\\frac{\\sqrt{2}}{\\pi}'],
+  [1 / Math.E, '\\frac{1}{e}'], [Math.E ** Math.PI, 'e^{\\pi}'], [Math.log(7), '\\ln\\left(7\\right)'], [1.2020569031595942 / 2, '\\frac{\\zeta\\left(3\\right)}{2}'],
+  [0.915965594177219, 'G'], [0.5772156649015329, '\\gamma'], [Math.PI ** 4 / 90 - 1, '\\frac{\\pi^{4}}{90}-1'], [Math.PI ** 2 / 6 - 1, '\\frac{\\pi^{2}}{6}-1'],
+  [Math.PI / 4 + 0.5, '\\frac{\\pi}{4}+\\frac{1}{2}'], [(1 + Math.sqrt(5)) / 2, '\\frac{1+\\sqrt{5}}{2}'], [Math.sqrt(137), '\\sqrt{137}'],
+  [Math.sqrt(Math.PI) / 2, '\\frac{\\sqrt{\\pi}}{2}'], [Math.PI ** 8 / 9450, '\\frac{\\pi^{8}}{9450}'], [Math.E ** -3, '\\frac{1}{e^{3}}'],
+  [1.2345678912345, null], [1e13, null], [3e-13, null],
+];
+for (const [x, want] of exNums) t('exactNumber ' + x, () => assert.strictEqual(C.exactNumber(x), want));
+t('20 derivatives still fast', () => { const t0 = Date.now(); C.derivative(P('\\sin\\left(x\\right)e^{x}'), 'x', 20); assert.ok(Date.now() - t0 < 200, (Date.now() - t0) + 'ms'); });
+t('nothing throws on junk', () => { for (const f of ['sumClosedForm', 'definiteIntegral', 'limit']) assert.strictEqual(C[f]({ t: 'bogus' }, 'x', NUM(0), INFA), null); });
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

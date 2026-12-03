@@ -91,6 +91,7 @@ body.editing .mqw{padding-right:96px}
 .eq{color:#999;font:17px "Times New Roman",serif}
 .val{font:17px "Times New Roman",serif;color:#000;background:#fff;border:1px solid #ccc;border-radius:3px;padding:2px 7px;max-width:100%;overflow-x:auto;white-space:nowrap}
 .val .mq-math-mode{font-size:16px}
+.val.cyc{cursor:pointer}.val.cyc:hover{border-color:#999}
 .val.sym{max-width:calc(var(--pw) - 90px)}
 .mat{display:inline-block;vertical-align:middle;border-left:1.5px solid #000;border-right:1.5px solid #000;border-radius:3px;padding:0 3px}
 .mat table{border-collapse:collapse}.mat td{padding:1px 6px;text-align:center;font:15px "Times New Roman",serif}

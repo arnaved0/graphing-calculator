@@ -69,6 +69,7 @@ const done = e => { Object.defineProperty(e, '_s', { value: true, enumerable: fa
 
 /* ======================= AST <-> internal ======================= */
 function numFromAst(n) {
+  if (n.name) return R(n);
   if (n.v === Infinity || n.v === -Infinity || Number.isNaN(n.v)) return R(n);
   const s = n.s;
   if (typeof s === 'string' && /^\d+(\.\d+)?$/.test(s)) {
@@ -112,10 +113,15 @@ function fromAst(a) {
       return fromAst(b);
     }
     case 'integral': {
-      if (a.lo || a.hi) return R(a);
+      if (a.lo || a.hi) { if (!a.lo || !a.hi) return R(a); const r = defI(fromAst(a.body), a.v, bound(a.lo), bound(a.hi)); return r ? (isInfI(r) ? R(infAst(r.s)) : r) : R(a); }
       const r = integ(fromAst(a.body), a.v);
       return r || R(a);
     }
+    case 'sum': {
+      if (a.prod) return R(a);
+      const r = sumI(fromAst(a.body), a.v, bound(a.lo), bound(a.hi)); return r ? (isInfI(r) ? R(infAst(r.s)) : r) : R(a);
+    }
+    case 'lim': { const r = limI(fromAst(a.a), a.v, bound(a.to), a.side || 0); return r ? (isInfI(r) ? R(infAst(r.s)) : r) : R(a); }
     default: return R(a);
   }
 }
@@ -223,6 +229,19 @@ function degreeOf(t) {
   }
   return d;
 }
+function monoVec(t) {
+  const [, rest] = splitCoef(t); const vec = {}; if (!rest) return vec;
+  for (const f of (rest.k === 'M' ? rest.t : [rest])) {
+    if (f.k === 'S' && f.n !== 'pi' && f.n !== 'e') vec[f.n] = (vec[f.n] || 0) + 1;
+    else if (f.k === 'P' && f.b.k === 'S' && f.b.n !== 'pi' && f.b.n !== 'e' && isNum(f.e)) vec[f.b.n] = (vec[f.b.n] || 0) + val(f.e);
+  }
+  return vec;
+}
+function monoCmp(a, b) {
+  const va = monoVec(a), vb = monoVec(b); const ks = [...new Set([...Object.keys(va), ...Object.keys(vb)])].sort();
+  for (const k of ks) { const d = (vb[k] || 0) - (va[k] || 0); if (d) return d; }
+  return 0;
+}
 function distributeTerm(t, out, depth) {
   if (t.k === 'A') { for (const u of t.t) distributeTerm(u, out, depth); return; }
   if (t.k === 'M' && depth < 3) {
@@ -263,7 +282,7 @@ function simpAdd(list) {
   }
   const out = [];
   for (const ent of map.values()) if (!isZero(ent.c)) out.push(withCoef(ent.c, ent.rest));
-  out.sort((a, b) => { const da = degreeOf(a), db = degreeOf(b); if (da !== db) return db - da; const ka = key(splitCoef(a)[1] || a), kb = key(splitCoef(b)[1] || b); return ka < kb ? -1 : ka > kb ? 1 : 0; });
+  out.sort((a, b) => { const da = degreeOf(a), db = degreeOf(b); if (da !== db) return db - da; const mc = monoCmp(a, b); if (mc) return mc; const ka = key(splitCoef(a)[1] || a), kb = key(splitCoef(b)[1] || b); return ka < kb ? -1 : ka > kb ? 1 : 0; });
   if (!isZero(c) || !out.length) out.push(c);
   if (out.length === 1) return out[0];
   return done(mkA(out));
@@ -397,6 +416,7 @@ function simpFn(orig, a) {
       if (isS(u, 'e')) return ONE;
       if (u.k === 'P' && isS(u.b, 'e')) return u.e;
       if (u.k === 'F') return Fl(Math.log(u.v));
+      if (u.k === 'N' && u.p === 1 && u.q > 1) return simpMul([NEG1, simpFn(orig, [N(u.q)])]);
       break;
     case 'log':
       if (isOne(u)) return ZERO;
@@ -417,6 +437,7 @@ function simpFn(orig, a) {
           const pick = { sin: s, cos: co, tan: s && co && !isZero(co) ? simpMul([s, simpPow(co, NEG1)]) : null, csc: s && !isZero(s) ? simpPow(s, NEG1) : null, sec: co && !isZero(co) ? simpPow(co, NEG1) : null, cot: s && co && !isZero(s) ? simpMul([co, simpPow(s, NEG1)]) : null }[n];
           if (pick) return simp(pick);
         }
+        if (c && c.k === 'N') { const r = trigRecognize(n, c); if (r) return r; }
       }
       if (u.k === 'F') return Fl(GE.FN[n].f(u.v));
       if (isNegE(u)) { const inner = simpFn(orig, [negE(u)]); return (n === 'cos' || n === 'sec') ? inner : simpMul([NEG1, inner]); }
@@ -769,7 +790,9 @@ function fromRat(nP, dP, v) {
   return pdeg(dP) === 0 ? n : simpMul([n, simpPow(d, NEG1)]);
 }
 function cancelNode(e) {
-  const vs = symVars(e); if (vs.size !== 1) return e; const v = [...vs][0]; if (v.startsWith('#')) return e;
+  const vs = symVars(e);
+  if (vs.size > 1 && e.k === 'M' && ![...vs].some(v => v.startsWith('#'))) { try { return cancelMulti(e); } catch (err) { return e; } }
+  if (vs.size !== 1) return e; const v = [...vs][0]; if (v.startsWith('#')) return e;
   if (e.k === 'M' && e.t.some(f => f.k === 'P' && isInt(f.e) && f.e.p < 0 && dep(f.b, v))) {
     const r = ratOf(e, v); if (!r || pdeg(r[1]) < 1 || pdeg(r[0]) > 40 || pdeg(r[1]) > 40) return e;
     if (pdeg(pgcd(r[0], r[1])) < 1) return e;
@@ -804,6 +827,7 @@ function cancelPass(e) {
 function factorI(e) {
   e = simp(e);
   const vars = new Set(); (function sc(x) { if (x.k === 'S' && x.n !== 'pi' && x.n !== 'e') vars.add(x.n); ['t', 'a'].forEach(k => x[k] && x[k].forEach(sc)); if (x.k === 'P') { sc(x.b); sc(x.e); } })(e);
+  if (vars.size > 1 && e.k === 'A') { const r = factorMultiQuad(e); if (r) return r; }
   if (vars.size === 1) {
     const v = [...vars][0], p = polyCoeffs(e, v);
     if (p && pdeg(p) >= 2) {
@@ -955,6 +979,7 @@ function fnLatex(e) {
     case 'logbase': return `\\log_{${args[1]}}\\left(${args[0]}\\right)`;
     case 'nthroot': return `\\sqrt[${args[1]}]{${args[0]}}`;
     case 'sqrt': return `\\sqrt{${args[0]}}`;
+    case 'zeta': return `\\zeta\\left(${args.join(',')}\\right)`;
   }
   const nm = MQ_BUILTIN.has(e.n) ? `\\${e.n}` : `\\operatorname{${e.n}}`;
   return `${nm}\\left(${args.join(',')}\\right)`;
@@ -964,7 +989,7 @@ function astLatex(a) {
   if (!a || typeof a !== 'object') return '';
   const L = x => x ? latexI(fromAst(x)) : '';
   switch (a.t) {
-    case 'num': return a.v === Infinity ? '\\infty' : a.v === -Infinity ? '-\\infty' : fmtFloat(a.v);
+    case 'num': if (a.name) return a.name === 'gamma' ? '\\gamma' : a.name; return a.v === Infinity ? '\\infty' : a.v === -Infinity ? '-\\infty' : fmtFloat(a.v);
     case 'pw': return `\\left\\{${[...a.cases.map(c => astLatex(c.c) + (c.v ? ':' + L(c.v) : '')), ...(a.def ? [L(a.def)] : [])].join(',')}\\right\\}`;
     case 'list': return `\\left[${a.items.map(L).join(',')}\\right]`;
     case 'range': return `\\left[${L(a.a)}${a.a2 ? ',' + L(a.a2) + ',' : ''}...${L(a.b)}\\right]`;
@@ -1004,19 +1029,44 @@ function fmtCoef(p, q, c) { // (p/q)·c with constant latex c
   const top = ap === 1 ? c : `${ap}${c}`;
   return q === 1 ? sg + top : `${sg}\\frac{${top}}{${q}}`;
 }
-const SQUAREFREE = []; for (let n = 2; n <= 100; n++) { let ok = true; for (let p = 2; p * p <= n; p++) if (n % (p * p) === 0) ok = false; if (ok) SQUAREFREE.push(n); }
-const CONSTS = [
-  [Math.PI, '\\pi'], [Math.PI ** 2, '\\pi^{2}'], [Math.PI ** 3, '\\pi^{3}'], [Math.E, 'e'], [Math.E ** 2, 'e^{2}'],
-  [Math.LN2, '\\ln\\left(2\\right)'], [Math.log(3), '\\ln\\left(3\\right)'], [Math.sqrt(Math.PI), '\\sqrt{\\pi}'],
-];
+const isSqf = n => { for (let p = 2; p * p <= n; p++) if (n % (p * p) === 0) return false; return n > 1; };
+const SQUAREFREE = []; for (let n = 2; n <= 200; n++) if (isSqf(n)) SQUAREFREE.push(n);
+const PIK = k => k === 1 ? '\\pi' : `\\pi^{${k}}`;
+const BASES = (() => {
+  const B = [], P = (v, top, bot, core) => B.push({ v, top, bot, core });
+  P(Math.PI, '\\pi', '', 1); P(1 / Math.PI, '', '\\pi', 1);
+  for (const n of SQUAREFREE.filter(n => n <= 100)) P(Math.sqrt(n), `\\sqrt{${n}}`, '', 1);
+  P(Math.E, 'e', '', 1); P(Math.PI ** 2, '\\pi^{2}', '', 1); P(Math.LN2, '\\ln\\left(2\\right)', '', 1);
+  P(Math.PI ** 3, '\\pi^{3}', '', 1); P(Math.E ** 2, 'e^{2}', '', 1); P(Math.log(3), '\\ln\\left(3\\right)', '', 1); P(Math.sqrt(Math.PI), '\\sqrt{\\pi}', '', 1);
+  for (let k = 4; k <= 8; k++) { P(Math.PI ** k, PIK(k), '', 0); B[B.length - 1].bigQ = 1; }
+  P(1 / Math.PI ** 2, '', '\\pi^{2}', 0);
+  for (const n of SQUAREFREE.filter(n => n > 100)) P(Math.sqrt(n), `\\sqrt{${n}}`, '', 0);
+  for (const n of SQUAREFREE.filter(n => n <= 50)) { P(Math.PI * Math.sqrt(n), `\\sqrt{${n}}\\pi`, '', 0); P(Math.sqrt(n) / Math.PI, `\\sqrt{${n}}`, '\\pi', 0); }
+  for (let k = 2; k <= 4; k++) for (const n of SQUAREFREE.filter(n => n <= 30)) P(Math.PI ** k * Math.sqrt(n), `\\sqrt{${n}}${PIK(k)}`, '', 0);
+  for (let k = 3; k <= 5; k++) P(Math.E ** k, `e^{${k}}`, '', 0);
+  for (let k = 1; k <= 3; k++) P(Math.E ** -k, '', k === 1 ? 'e' : `e^{${k}}`, 0);
+  P(Math.E ** Math.PI, 'e^{\\pi}', '', 0);
+  for (let n = 5; n <= 20; n++) if (![8, 9, 16].includes(n)) P(Math.log(n), `\\ln\\left(${n}\\right)`, '', 0);
+  for (const [s, z] of [[3, 1.2020569031595942], [5, 1.0369277551433699], [7, 1.0083492773819228]]) P(z, `\\zeta\\left(${s}\\right)`, '', 0);
+  P(0.915965594177219015, 'G', '', 0); P(0.5772156649015329, '\\gamma', '', 0);
+  return B;
+})();
+function fmtBase(p, q, b) {
+  const sg = p < 0 ? '-' : '', ap = Math.abs(p);
+  const top = b.top ? (ap === 1 ? b.top : `${ap}${b.top}`) : String(ap);
+  const bot = (q === 1 ? '' : String(q)) + b.bot;
+  return bot ? `${sg}\\frac{${top}}{${bot}}` : sg + top;
+}
 function exactNumber(x) {
   if (typeof x !== 'number' || !Number.isFinite(x)) return null;
   if (Math.abs(x) < 1e-14) return '0';
-  const close = (a, b) => Math.abs(a - b) <= 1e-10 * Math.max(1, Math.abs(a));
-  const r0 = ratApprox(x, 10000); if (r0 && close(x, r0.p / r0.q)) return fmtRat(r0.p, r0.q);
-  for (const [c, l] of CONSTS) { const r = ratApprox(x / c, 1000); if (r && Math.abs(r.p) <= 1e5 && close(x, r.p / r.q * c)) return fmtCoef(r.p, r.q, l); }
-  { const r = ratApprox(x * Math.PI, 1000); if (r && Math.abs(r.p) <= 1e5 && close(x, r.p / r.q / Math.PI)) return `${r.p < 0 ? '-' : ''}\\frac{${Math.abs(r.p)}}{${r.q === 1 ? '' : r.q}\\pi}`; }
-  for (const n of SQUAREFREE) { const s = Math.sqrt(n); const r = ratApprox(x / s, 1000); if (r && Math.abs(r.p) <= 1e5 && close(x, r.p / r.q * s)) return fmtCoef(r.p, r.q, `\\sqrt{${n}}`); }
+  if (Math.abs(x) < 1e-12 || Math.abs(x) > 1e12) return null;
+  const close = (a, b, t) => Math.abs(a - b) <= t * Math.max(1, Math.abs(a));
+  const r0 = ratApprox(x, 10000); if (r0 && close(x, r0.p / r0.q, 1e-10)) return fmtRat(r0.p, r0.q);
+  for (const b of BASES) {
+    const tol = b.core ? 1e-10 : 1e-12, r = ratApprox(x / b.v, b.bigQ ? 10000 : 1000, tol);
+    if (r && Math.abs(r.p) <= 1e5 && close(x, r.p / r.q * b.v, tol)) return fmtBase(r.p, r.q, b);
+  }
   for (const n of SQUAREFREE.filter(n => n <= 30)) {
     const s = Math.sqrt(n);
     for (let c = 1; c <= 12; c++) for (let b = -6; b <= 6; b++) {
@@ -1030,6 +1080,17 @@ function exactNumber(x) {
       }
     }
   }
+  // two-term forms  (r/s)·B + p/q
+  for (const b of BASES) {
+    if (b.top.startsWith('\\sqrt{') && !b.bot && !b.top.includes('pi')) continue;
+    const SDS = b.top.startsWith('\\pi') && !b.bot ? [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 16, 18, 24, 30, 32, 36, 45, 48, 90, 96, 945, 9450] : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+    for (const sd of SDS) for (let rn = -12; rn <= 12; rn++) {
+      if (!rn || igcd(rn, sd) !== 1) continue;
+      const y = x - rn / sd * b.v; if (Math.abs(y) < 1e-9) continue;
+      const r = ratApprox(y, 100, 1e-12);
+      if (r && r.p && close(x, rn / sd * b.v + r.p / r.q, 1e-12)) return `${fmtBase(rn, sd, b)}${r.p < 0 ? '-' : '+'}${fmtRat(Math.abs(r.p), r.q)}`;
+    }
+  }
   return null;
 }
 function fraction(x) {
@@ -1037,6 +1098,533 @@ function fraction(x) {
   const r = ratApprox(x, 1e6, 4e-15); if (!r) return null;
   if (Math.abs(x - r.p / r.q) > 4e-15 * Math.max(1, Math.abs(x))) return null;
   return fmtRat(r.p, r.q);
+}
+
+/* ======================= round 2: infinity, numeric helpers ======================= */
+const INF = s => ({ k: 'INF', s });
+const isInfI = e => !!e && e.k === 'INF';
+function infFromAst(a) { return a && a.t === 'num' && (a.v === Infinity || a.v === -Infinity) ? INF(a.v > 0 ? 1 : -1) : null; }
+function bound(a) { if (typeof a === 'number') return a === Infinity || a === -Infinity ? INF(Math.sign(a)) : simp(Fl(a)); return infFromAst(a) || simp(fromAst(a)); }
+function infAst(s) { return { t: 'num', v: s > 0 ? Infinity : -Infinity, s: s > 0 ? '∞' : '-∞' }; }
+function outAst(r) { return isInfI(r) ? infAst(r.s) : toAst(r); }
+function substI(e, v, repl) { return simp(replaceKey(e, key(S(v)), repl)); }
+function hasOpaque(e) {
+  switch (e.k) {
+    case 'R': return !(e.ast && e.ast.t === 'num' && Number.isFinite(e.ast.v));
+    case 'Fn': return !!e.user || e.a.some(hasOpaque);
+    case 'A': case 'M': return e.t.some(hasOpaque);
+    case 'P': return hasOpaque(e.b) || hasOpaque(e.e);
+  }
+  return false;
+}
+function gammaNum(x) { const F = GE && GE.FN.gamma; if (F) { const r = F.f(x); if (typeof r === 'number') return r; } if (Number.isInteger(x) && x >= 1) return factN(x - 1); return NaN; }
+function numEval(e, env) {
+  switch (e.k) {
+    case 'N': case 'F': return val(e);
+    case 'S': if (e.n === 'pi') return Math.PI; if (e.n === 'e') return Math.E; if (env && e.n in env) return env[e.n]; return NaN;
+    case 'A': { let s = 0; for (const t of e.t) s += numEval(t, env); return s; }
+    case 'M': { let s = 1; for (const t of e.t) s *= numEval(t, env); return s; }
+    case 'P': { const b = numEval(e.b, env), x = numEval(e.e, env); if (b < 0 && e.e.k === 'N' && e.e.q % 2 === 1) { const r = Math.pow(-b, x); return e.e.p % 2 ? -r : r; } return Math.pow(b, x); }
+    case 'Fn': {
+      if (e.user) return NaN; const a = e.a.map(x => numEval(x, env));
+      switch (e.n) { case 'zeta': return zetaNum(a[0]); case 'abs': return Math.abs(a[0]); case 'fact': return gammaNum(a[0] + 1); case 'exp': return Math.exp(a[0]); case 'ln': return Math.log(a[0]); case 'sqrt': return Math.sqrt(a[0]); }
+      const F = GE && GE.FN[e.n]; if (F && typeof F.f === 'function') { try { const r = F.f(...a); return typeof r === 'number' ? r : NaN; } catch (err) { return NaN; } }
+      return NaN;
+    }
+    case 'R': return e.ast && e.ast.t === 'num' ? e.ast.v : NaN;
+  }
+  return NaN;
+}
+function numAt(e, v, x) { return numEval(e, { [v]: x }); }
+function approxV(e) { if (isInfI(e)) return e.s * Infinity; return numEval(e, null); }
+function onlyVar(e, v) { const vs = symVars(e); vs.delete(v); vs.delete('#fn'); return vs.size === 0 && !hasOpaque(e); }
+function C2(n, k) { let r = 1; for (let i = 1; i <= k; i++) r = r * (n - k + i) / i; return Math.round(r); }
+const BERN = (() => { const B = [ONE]; for (let m = 1; m <= 20; m++) { let s = ZERO; for (let k = 0; k < m; k++) s = nAdd(s, nMul(N(C2(m + 1, k)), B[k])); B.push(nMul(N(-1, m + 1), s)); } return B; })();
+function factN(n) { let r = 1; for (let i = 2; i <= n; i++) r *= i; return r; }
+function zetaNum(s) {
+  if (!(s > 1)) return s === 1 ? Infinity : NaN;
+  const M = 12; let r = 0; for (let n = 1; n < M; n++) r += Math.pow(n, -s);
+  r += Math.pow(M, 1 - s) / (s - 1) + 0.5 * Math.pow(M, -s);
+  for (let j = 1; j <= 8; j++) { let poch = 1; for (let i = 0; i < 2 * j - 1; i++) poch *= (s + i); r += val(BERN[2 * j]) / factN(2 * j) * poch * Math.pow(M, -s - 2 * j + 1); }
+  return r;
+}
+const NAMED = (v, name) => R({ t: 'num', v, s: String(v), name });
+const CATALAN = () => NAMED(0.915965594177219015, 'G');
+function zetaI(s) {
+  if (s % 2 === 0 && s <= 16) { const k = s / 2; const c = nMul(nMul(BERN[s], N((k % 2 ? 1 : -1) * Math.pow(2, s - 1))), N(1, factN(s))); return mul(c, pow(S('pi'), N(s))); }
+  return done(mkFn('zeta', [N(s)]));
+}
+const etaI = s => s === 1 ? fn('ln', N(2)) : mul(add(ONE, neg(pow(N(2), N(1 - s)))), zetaI(s));
+const lambdaI = s => mul(add(ONE, neg(pow(N(2), N(-s)))), zetaI(s));
+const betaI = s => s === 1 ? mul(N(1, 4), S('pi')) : s === 2 ? CATALAN() : s === 3 ? mul(N(1, 32), pow(S('pi'), N(3))) : null;
+function addInf(parts) {
+  const infs = parts.filter(isInfI); if (infs.length) { const s = infs[0].s; return infs.every(i => i.s === s) ? INF(s) : null; }
+  return simpAdd(parts.map(simp));
+}
+function signOfI(x) { const v = approxV(x); return Number.isFinite(v) || Math.abs(v) === Infinity ? Math.sign(v) : null; }
+function mulInf(c, r) {
+  if (isInfI(r)) { const s = signOfI(c); if (!s) return s === 0 ? null : null; return INF(s * r.s); }
+  return simp(mul(c, r));
+}
+
+/* ======================= multivariate polynomials ======================= */
+const monoKey = vec => Object.keys(vec).sort().map(k => k + '^' + vec[k]).join('*');
+function mpAddTerm(m, vec, c) { const k = monoKey(vec), ex = m.get(k); const nc = ex ? nAdd(ex.c, c) : c; if (isZero(nc)) m.delete(k); else m.set(k, { vec, c: nc }); }
+function mpFromI(e) {
+  const ex = expandI(e); const m = new Map();
+  for (const t of termsOf(ex)) {
+    const [c, rest] = splitCoef(t); if (c.k !== 'N') return null; const vec = {};
+    if (rest) for (const f of (rest.k === 'M' ? rest.t : [rest])) {
+      if (f.k === 'S' && f.n !== 'pi' && f.n !== 'e') vec[f.n] = (vec[f.n] || 0) + 1;
+      else if (f.k === 'P' && f.b.k === 'S' && f.b.n !== 'pi' && f.b.n !== 'e' && isInt(f.e) && f.e.p > 0) vec[f.b.n] = (vec[f.b.n] || 0) + f.e.p;
+      else return null;
+    }
+    mpAddTerm(m, vec, c);
+  }
+  return m;
+}
+function mpVars(...ps) { const s = new Set(); for (const p of ps) for (const t of p.values()) Object.keys(t.vec).forEach(k => s.add(k)); return [...s].sort(); }
+function lexCmp(a, b, vars) { for (const v of vars) { const d = (a[v] || 0) - (b[v] || 0); if (d) return d; } return 0; }
+function mpLead(p, vars) { let best = null; for (const t of p.values()) if (!best || lexCmp(t.vec, best.vec, vars) > 0) best = t; return best; }
+function mpDiv(a, b) {
+  if (!b.size) return null;
+  const vars = mpVars(a, b), lb = mpLead(b, vars); const r = new Map(a), q = new Map();
+  for (let it = 0; it < 3000 && r.size; it++) {
+    const lr = mpLead(r, vars), dv = {};
+    for (const v of vars) { const d = (lr.vec[v] || 0) - (lb.vec[v] || 0); if (d < 0) return null; if (d) dv[v] = d; }
+    const c = nMul(lr.c, nInv(lb.c)); if (c.k !== 'N') return null;
+    mpAddTerm(q, dv, c);
+    for (const t of b.values()) { const vec = { ...t.vec }; for (const k in dv) vec[k] = (vec[k] || 0) + dv[k]; mpAddTerm(r, vec, nNeg(nMul(c, t.c))); }
+  }
+  return r.size ? null : q;
+}
+function mpToI(p) {
+  const ts = []; for (const t of p.values()) { const fs = [t.c]; for (const k of Object.keys(t.vec).sort()) fs.push(pow(S(k), N(t.vec[k]))); ts.push(mulList(fs)); }
+  return ts.length ? simpAdd(ts) : ZERO;
+}
+const mpIsConst = p => [...p.values()].every(t => !Object.keys(t.vec).length);
+function cancelMulti(e) {
+  if (e.k !== 'M') return e;
+  const num = [], den = [];
+  for (const f of e.t) { if (f.k === 'P' && isInt(f.e) && f.e.p < 0) den.push([f.b, -f.e.p]); else num.push(f); }
+  if (!den.length) return e;
+  let numP = mpFromI(mulList(num)); if (!numP || !numP.size) return e;
+  const denF = [];
+  for (const [b, m] of den) {
+    const fb = factorI(b); const parts = fb.k === 'M' ? fb.t : [fb];
+    for (const p of parts) { if (isNum(p)) { denF.push([p, m]); continue; } if (p.k === 'P' && isInt(p.e) && p.e.p > 0) denF.push([p.b, p.e.p * m]); else denF.push([p, m]); }
+  }
+  let changed = false; const kept = [];
+  for (const [f, m] of denF) {
+    const fp = isNum(f) ? null : mpFromI(f);
+    if (!fp || mpIsConst(fp)) { kept.push([f, m]); continue; }
+    let mm = m; while (mm > 0) { const q = mpDiv(numP, fp); if (!q) break; numP = q; mm--; changed = true; }
+    if (mm) kept.push([f, mm]);
+  }
+  if (!changed) return e;
+  return simp(mulList([mpToI(numP), ...kept.map(([f, m]) => pow(f, N(-m)))]));
+}
+function sqrtMono(d) {
+  if (isZero(d)) return ZERO;
+  const p = mpFromI(d); if (!p || p.size !== 1) return null;
+  const t = [...p.values()][0]; const c = t.c; if (c.k !== 'N' || c.p < 0) return null;
+  const sp = Math.round(Math.sqrt(c.p)), sq = Math.round(Math.sqrt(c.q)); if (sp * sp !== c.p || sq * sq !== c.q) return null;
+  const fs = [N(sp, sq)]; for (const k in t.vec) { if (t.vec[k] % 2) return null; fs.push(pow(S(k), N(t.vec[k] / 2))); }
+  return mulList(fs);
+}
+function factorMultiQuad(e) {
+  const p = mpFromI(e); if (!p) return null;
+  for (const v of mpVars(p)) {
+    const byDeg = [new Map(), new Map(), new Map()]; let ok = true;
+    for (const t of p.values()) { const d = t.vec[v] || 0; if (d > 2) { ok = false; break; } const vec = { ...t.vec }; delete vec[v]; mpAddTerm(byDeg[d], vec, t.c); }
+    if (!ok || !byDeg[2].size) continue;
+    const [Cc, Bc, Ac] = byDeg.map(mpToI);
+    if (!isNum(Ac)) continue;
+    const disc = expandI(add(pow(Bc, N(2)), mul(N(-4), Ac, Cc)));
+    const sq = sqrtMono(disc); if (!sq) continue;
+    const r1 = div(add(neg(Bc), sq), mul(N(2), Ac)), r2 = div(add(neg(Bc), neg(sq)), mul(N(2), Ac));
+    const f1 = expandI(add(S(v), neg(r1))), f2 = expandI(add(S(v), neg(r2)));
+    const fs = isZero(sq) ? [done(mkP(f1, N(2)))] : [f1, f2];
+    return done(mkM(isOne(Ac) ? fs : [Ac, ...fs]));
+  }
+  return null;
+}
+
+/* ======================= symbolic sums ======================= */
+function analyzeTerm(t, v) {
+  const fs = t.k === 'M' ? t.t : [t];
+  const info = { c: [], alt: 0, sc: ZERO, pw: [], fact: null, powv: null, other: [] };
+  for (const f of fs) {
+    if (!dep(f, v)) { info.c.push(f); continue; }
+    if (f.k === 'P' && isNum(f.b) && val(f.b) === -1) { const L = linear(f.e, v); if (L && isInt(L.a) && isInt(simp(L.b))) { info.alt += L.a.p; info.sc = nAdd(info.sc, simp(L.b)); continue; } }
+    if (f.k === 'P' && !dep(f.b, v)) { const L = linear(f.e, v); if (L) { info.pw.push({ w: f.b, a: L.a, b: L.b }); continue; } }
+    if (f.k === 'P' && f.b.k === 'Fn' && f.b.n === 'fact' && isNum(f.e) && val(f.e) === -1 && !info.fact) { const L = linear(f.b.a[0], v); if (L && isInt(L.a) && isInt(simp(L.b))) { info.fact = { a: L.a.p, b: simp(L.b).p }; continue; } }
+    if (isS(f, v) && !info.powv) { info.powv = { a: 1, b: 0, s: 1 }; continue; }
+    if (f.k === 'P' && isInt(f.e) && !info.powv) { const L = linear(f.b, v); if (L && isInt(L.a) && isInt(simp(L.b))) { info.powv = { a: L.a.p, b: simp(L.b).p, s: f.e.p }; continue; } }
+    info.other.push(f);
+  }
+  return info;
+}
+function faulPoly(p) { const c = new Array(p + 2).fill(ZERO); for (let j = 0; j <= p; j++) { const B = j === 1 ? HALF : BERN[j]; c[p + 1 - j] = nAdd(c[p + 1 - j], nMul(N(C2(p + 1, j), p + 1), B)); } return c; }
+function evalPolyI(c, x) { const ts = []; c.forEach((k, i) => { if (!isZero(k)) ts.push(mul(k, i ? pow(x, N(i)) : ONE)); }); return ts.length ? simpAdd(ts) : ZERO; }
+function faulSum(p, lo, hi) { const F = faulPoly(p); return simp(add(evalPolyI(F, hi), neg(evalPolyI(F, add(lo, NEG1))))); }
+function finiteSum(body, v, a, b) { const ts = []; for (let n = a; n <= b; n++) ts.push(substI(body, v, N(n))); return ts.length ? simpAdd(ts) : ZERO; }
+function sumRational(body, v, lo) {
+  if (!isInt(lo) || !onlyVar(body, v)) return null;
+  const r = ratOf(body, v); if (!r) return null;
+  const [nP, dP] = r; if (pdeg(dP) < 2 || pdeg(dP) < pdeg(nP) + 2) return null;
+  const rr = rationalRoots(dP); if (!rr || pdeg(rr.rest) !== 0 || rr.roots.length !== pdeg(dP)) return null;
+  if (new Set(rr.roots.map(key)).size !== rr.roots.length) return null;
+  const dD = pderiv(dP); const roots = rr.roots.map(x => ({ r: x, A: nMul(peval(nP, x), nInv(peval(dD, x))) }));
+  for (const { r: x } of roots) { const z = nAdd(lo, nNeg(x)); if (isInt(z) && z.p <= 0) return null; }
+  const groups = new Map();
+  for (const ro of roots) { const fr = nAdd(ro.r, N(-Math.floor(val(ro.r)))); const k = key(fr); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(ro); }
+  const parts = [];
+  for (const g of groups.values()) {
+    let sA = ZERO; for (const x of g) sA = nAdd(sA, x.A); if (!isZero(sA)) return null;
+    const r0 = g.reduce((m, x) => val(x.r) < val(m) ? x.r : m, g[0].r);
+    for (const x of g) {
+      const k = nAdd(x.r, nNeg(r0)); if (!isInt(k) || k.p > 2000) return null;
+      for (let m = 0; m < k.p; m++) parts.push(nMul(x.A, nInv(nAdd(N(lo.p + m), nNeg(x.r)))));
+    }
+  }
+  return simpAdd(parts.length ? parts : [ZERO]);
+}
+function geomSeries(q, lo, hi) { // Σ_{n=lo}^{hi} q^n (hi may be INF)
+  if (isNum(q) && isOne(q)) return isInfI(hi) ? INF(1) : add(hi, neg(lo), ONE);
+  if (isInfI(hi)) { const qv = approxV(q); if (Number.isFinite(qv) && Math.abs(qv) >= 1) return qv >= 1 ? INF(1) : null; return div(pow(q, lo), add(ONE, neg(q))); }
+  return div(add(pow(q, lo), neg(pow(q, add(hi, ONE)))), add(ONE, neg(q)));
+}
+function sumI(body, v, lo, hi, d = 0) {
+  if (d > 10 || !body) return null;
+  body = simp(body);
+  if (hasOpaque(body) || isInfI(lo)) return null;
+  const inf = isInfI(hi); if (inf && hi.s < 0) return null;
+  if (!inf && isInt(lo) && isInt(hi) && hi.p - lo.p <= 400) return hi.p < lo.p ? ZERO : finiteSum(body, v, lo.p, hi.p);
+  if (!dep(body, v)) {
+    if (inf) { if (isZero(body)) return ZERO; const s = signOfI(body); return s ? INF(s) : null; }
+    return simp(mul(body, add(hi, neg(lo), ONE)));
+  }
+  if (inf) { const r = sumRational(body, v, lo); if (r) return r; }
+  if (body.k === 'A') {
+    const parts = body.t.map(t => sumI(t, v, lo, hi, d + 1));
+    return parts.every(p => p) ? addInf(parts) : null;
+  }
+  if (body.k === 'M') {
+    const cs = body.t.filter(f => !dep(f, v));
+    if (cs.length) { const r = sumI(mulList(body.t.filter(f => dep(f, v))), v, lo, hi, d + 1); return r ? mulInf(mulList(cs), r) : null; }
+  }
+  const I = analyzeTerm(body, v);
+  if (I.other.length) { const ex = expandI(body); if (key(ex) !== key(body) && ex.k === 'A') return sumI(ex, v, lo, hi, d + 1); return null; }
+  const altSign = I.alt % 2 !== 0, sgnC = (isInt(I.sc) && I.sc.p % 2) ? NEG1 : ONE;
+  const pre0 = mulList([sgnC, ...I.c]);
+  // exponential / trig power series (n! in the denominator)
+  if (I.fact) {
+    if (!inf || I.powv || I.pw.length > 1 || !isInt(lo)) return null;
+    const c = I.fact.a; if (c !== 1 && c !== 2) return null;
+    let x = ONE, pre = pre0;
+    if (I.pw.length) { const p = I.pw[0]; if (!isInt(p.a) || p.a.p !== c) return null; x = p.w; pre = mul(pre, pow(x, add(p.b, N(-I.fact.b)))); }
+    let dd = I.fact.b, lo2 = lo.p, sgn = ONE;
+    const shift = Math.floor(dd / c); dd -= shift * c; lo2 += shift; if (altSign && shift % 2) sgn = NEG1;
+    if (lo2 < 0 || lo2 > 60) return null;
+    const ax = altSign ? neg(x) : x;
+    const full = c === 1 ? pow(S('e'), ax) : dd === 0 ? (altSign ? fn('cos', x) : fn('cosh', x)) : (altSign ? fn('sin', x) : fn('sinh', x));
+    const term = n => div(mul(altSign && n % 2 ? NEG1 : ONE, pow(x, N(c * n + dd))), N(factN(c * n + dd)));
+    const head = []; for (let n = 0; n < lo2; n++) head.push(term(n));
+    return simp(mul(pre, sgn, add(full, neg(simpAdd(head.length ? head : [ZERO])))));
+  }
+  // ζ / η / λ / β family
+  if (I.powv && I.powv.s < 0 && !I.pw.length) {
+    if (!inf || !isInt(lo)) return null;
+    let { a, b } = I.powv; const s = -I.powv.s; let pre = pre0;
+    if (a <= 0) return null;
+    if (a > 1 && b % a === 0) { pre = mul(pre, pow(N(a), N(-s))); b = b / a; a = 1; }
+    if (a === 2 && b % 2 === 0) { pre = mul(pre, pow(N(2), N(-s))); b = b / 2; a = 1; }
+    if (a === 1) {
+      const start = lo.p + b; if (start <= 0) return null; if (start > 2000) return null;
+      let base, sgn = ONE;
+      if (altSign) { base = neg(etaI(s)); if (b % 2) sgn = NEG1; } else { if (s === 1) return mulInf(pre, INF(1)); base = zetaI(s); }
+      const head = []; for (let m = 1; m < start; m++) head.push(mul(altSign && m % 2 ? NEG1 : ONE, pow(N(m), N(-s))));
+      return simp(mul(pre, sgn, add(base, neg(simpAdd(head.length ? head : [ZERO])))));
+    }
+    if (a === 2 && Math.abs(b % 2) === 1) {
+      const start = 2 * lo.p + b; if (start <= 0 || start > 4000) return null;
+      let base, sgn = ONE;
+      if (altSign) { base = betaI(s); if (!base) return null; if (((b - 1) / 2) % 2) sgn = NEG1; } else { if (s === 1) return mulInf(pre, INF(1)); base = lambdaI(s); }
+      const head = []; for (let m = 1; m < start; m += 2) head.push(mul(altSign && ((m - 1) / 2) % 2 ? NEG1 : ONE, pow(N(m), N(-s))));
+      return simp(mul(pre, sgn, add(base, neg(simpAdd(head.length ? head : [ZERO])))));
+    }
+    return null;
+  }
+  // geometric (optionally times a polynomial, or 1/n)
+  if (I.pw.length || altSign) {
+    let q = altSign ? NEG1 : ONE, pre = pre0;
+    for (const p of I.pw) { q = mul(q, pow(p.w, p.a)); pre = mul(pre, pow(p.w, p.b)); }
+    q = simp(q);
+    if (I.powv && I.powv.s === -1 && I.powv.a === 1 && inf && isInt(lo)) { // Σ q^n/(n+b) via -ln(1-q)
+      const b = I.powv.b, start = lo.p + b; if (start <= 0 || start > 2000) return null;
+      const qv = approxV(q); if (Number.isFinite(qv) && (qv >= 1 || qv < -1)) return null;
+      const head = []; for (let m = 1; m < start; m++) head.push(div(pow(q, N(m)), N(m)));
+      return simp(mul(pre, pow(q, N(-b)), add(neg(fn('ln', add(ONE, neg(q)))), neg(simpAdd(head.length ? head : [ZERO])))));
+    }
+    let poly = [ONE];
+    if (I.powv) { if (I.powv.s < 0) return null; poly = polyCoeffs(pow(add(mul(N(I.powv.a), S(v)), N(I.powv.b)), N(I.powv.s)), v); if (!poly) return null; }
+    const Q = '_q' + d, G = geomSeries(S(Q), lo, hi); if (!G) return null;
+    if (isInfI(G)) return mulInf(pre, G);
+    const parts = []; let Dk = G;
+    for (let k = 0; k < poly.length; k++) { if (k) { const dd2 = dI(Dk, Q); if (!dd2) return null; Dk = simp(mul(S(Q), dd2)); } if (!isZero(poly[k])) parts.push(mul(poly[k], Dk)); }
+    const res = substI(simpAdd(parts), Q, q);
+    return simp(mul(pre, res));
+  }
+  // pure polynomial term
+  if (I.powv && I.powv.s > 0) {
+    if (inf) return mulInf(pre0, INF(1));
+    if (I.powv.a === 1 && I.powv.b === 0) return simp(mul(pre0, faulSum(I.powv.s, lo, hi)));
+    const ex = expandI(body); if (ex.k === 'A') return sumI(ex, v, lo, hi, d + 1);
+    return null;
+  }
+  return null;
+}
+
+/* ======================= symbolic limits ======================= */
+const isZeroV = x => !isInfI(x) && (isZero(x) || (isNum(x) && val(x) === 0));
+const isPowV = (f, v) => isS(f, v) || (f.k === 'P' && isS(f.b, v) && isNum(f.e));
+function signNear(e, v, T, side) {
+  let xs;
+  if (isInfI(T)) xs = [T.s * 1e7];
+  else { const t = approxV(T); if (!Number.isFinite(t)) return null; const h = 1e-7 * Math.max(1, Math.abs(t)); xs = side ? [t + side * h] : [t - h, t + h]; }
+  const sg = xs.map(x => Math.sign(numAt(e, v, x)));
+  if (sg.some(s => !s || Number.isNaN(s))) return null;
+  return sg.every(s => s === sg[0]) ? sg[0] : null;
+}
+function limI(e, v, T, side, d = 0) {
+  if (d > 40 || !e) return null;
+  e = simp(e);
+  if (d === 0 && hasOpaque(e)) return null;
+  if (!dep(e, v)) return e;
+  switch (e.k) {
+    case 'S': return T;
+    case 'A': return limSum(e, v, T, side, d);
+    case 'M': return limProd(e, v, T, side, d);
+    case 'P': return limPow(e, v, T, side, d);
+    case 'Fn': return limFn(e, v, T, side, d);
+  }
+  return null;
+}
+function limSum(e, v, T, side, d) {
+  const vals = e.t.map(t => limI(t, v, T, side, d + 1));
+  const infs = vals.filter(isInfI);
+  if (vals.some(x => !x) || (infs.length && !infs.every(i => i.s === infs[0].s))) {
+    const c = cancelPass(e); if (key(c) !== key(e)) return limI(c, v, T, side, d + 2);
+    if (vals.some(x => !x)) return null;
+    // ∞ − ∞: conjugate for a square root pair, otherwise factor out a dominant term
+    if (e.t.length === 2) {
+      const [A, B] = e.t, isRt = x => x.k === 'P' && isNum(x.e) && val(x.e) === 0.5 || (x.k === 'M' && x.t.some(f => f.k === 'P' && isNum(f.e) && val(f.e) === 0.5));
+      if (isRt(A) || isRt(B)) { const r = limI(div(expandI(add(pow(A, N(2)), neg(pow(B, N(2))))), add(A, neg(B))), v, T, side, d + 2); if (r) return r; }
+    }
+    for (let i = 0; i < e.t.length; i++) {
+      if (!isInfI(vals[i])) continue;
+      const q = limI(cancelPass(expandI(div(e, e.t[i]))), v, T, side, d + 2);
+      if (q && !isInfI(q) && !isZeroV(q)) { const sq = signOfI(q); if (sq) return INF(sq * vals[i].s); }
+    }
+    return null;
+  }
+  if (infs.length) return INF(infs[0].s);
+  return simp(simpAdd(vals));
+}
+function lhop(Nm, Dn, v, T, side, d) {
+  const dn = dI(Nm, v), dd = dI(Dn, v); if (!dn || !dd || isZero(dd)) return null;
+  return limI(cancelPass(simp(div(dn, dd))), v, T, side, d + 3);
+}
+function limProd(e, v, T, side, d) {
+  const num = [], den = [];
+  for (const f of e.t) { if (f.k === 'P' && isNum(f.e) && val(f.e) < 0 && dep(f.b, v)) den.push(simpPow(f.b, nNeg(f.e))); else num.push(f); }
+  if (!den.length) {
+    const vals = num.map(f => limI(f, v, T, side, d + 1)); if (vals.some(x => !x)) return null;
+    const zeros = [], infs = [], fin = [];
+    vals.forEach((x, i) => (isInfI(x) ? infs : isZeroV(x) ? zeros : fin).push(i));
+    if (zeros.length && infs.length) {
+      const Z = zeros.map(i => num[i]), Iv = infs.map(i => num[i]), F = fin.map(i => num[i]);
+      const expo = f => f.k === 'P' && !dep(f.b, v) && dep(f.e, v);
+      if (!Z.some(expo) && Iv.every(f => isPowV(f, v))) return lhop(mulList([...F, ...Z]), mulList(Iv.map(f => pow(f, NEG1))), v, T, side, d);
+      return lhop(mulList([...F, ...Iv]), mulList(Z.map(f => pow(f, NEG1))), v, T, side, d);
+    }
+    if (zeros.length) return ZERO;
+    if (infs.length) { let s = 1; for (const x of vals) { const sx = isInfI(x) ? x.s : signOfI(x); if (!sx) return null; s *= sx; } return INF(s); }
+    return simp(mulList(vals));
+  }
+  const Nm = mulList(num), Dn = mulList(den);
+  const ln = limI(Nm, v, T, side, d + 1), ld = limI(Dn, v, T, side, d + 1);
+  if (!ln || !ld) return null;
+  if (isInfI(ld)) { if (isInfI(ln)) return lhop(Nm, Dn, v, T, side, d); return ZERO; }
+  if (isZeroV(ld)) {
+    if (isZeroV(ln)) return lhop(Nm, Dn, v, T, side, d);
+    const s = signNear(e, v, T, side); return s ? INF(s) : null;
+  }
+  if (isInfI(ln)) { const s = signOfI(ld); return s ? INF(ln.s * s) : null; }
+  return simp(div(ln, ld));
+}
+function limPow(e, v, T, side, d) {
+  const b = e.b, ex = e.e;
+  if (!dep(ex, v)) {
+    const lb = limI(b, v, T, side, d + 1); if (!lb) return null;
+    const xv = approxV(ex); if (!Number.isFinite(xv)) return null;
+    if (isInfI(lb)) { if (xv === 0) return ONE; if (xv < 0) return ZERO; if (lb.s > 0) return INF(1); if (isInt(ex)) return INF(ex.p % 2 ? -1 : 1); return null; }
+    if (isZeroV(lb)) { if (xv > 0) return ZERO; if (xv === 0) return null; const s = signNear(e, v, T, side); return s ? INF(s) : null; }
+    const r = simpPow(lb, ex); const rv = approxV(r); if (Number.isNaN(rv) && onlyVar(r, '#')) return null; return r;
+  }
+  if (!dep(b, v)) {
+    const le = limI(ex, v, T, side, d + 1); if (!le) return null;
+    const bv = approxV(b);
+    if (isInfI(le)) { if (!Number.isFinite(bv)) return null; if (bv > 1) return le.s > 0 ? INF(1) : ZERO; if (bv > 0 && bv < 1) return le.s > 0 ? ZERO : INF(1); if (bv === 1) return ONE; return null; }
+    return simpPow(b, le);
+  }
+  const L = limI(mul(ex, fn('ln', b)), v, T, side, d + 1); if (!L) return null;
+  if (isInfI(L)) return L.s > 0 ? INF(1) : ZERO;
+  return simpPow(S('e'), L);
+}
+const DISC = new Set(['floor', 'ceil', 'round', 'sign', 'sgn', 'mod']);
+function limFn(e, v, T, side, d) {
+  if (e.user) return null;
+  const las = e.a.map(a => limI(a, v, T, side, d + 1)); if (las.some(x => !x)) return null;
+  const la = las[0], n = e.n;
+  if (isInfI(la)) {
+    if (e.a.length > 1) return null;
+    const s = la.s;
+    switch (n) {
+      case 'exp': return s > 0 ? INF(1) : ZERO;
+      case 'ln': case 'log': case 'sqrt': return s > 0 ? INF(1) : null;
+      case 'cbrt': case 'sinh': case 'arcsinh': case 'floor': case 'ceil': case 'round': return INF(s);
+      case 'cosh': case 'abs': return INF(1);
+      case 'fact': return s > 0 ? INF(1) : null;
+      case 'arctan': return mul(N(s, 2), S('pi'));
+      case 'tanh': case 'erf': case 'sign': case 'sgn': return N(s);
+      case 'arccot': return s > 0 ? ZERO : S('pi');
+    }
+    return null;
+  }
+  if (las.some(isInfI)) return null;
+  if ((n === 'ln' || n === 'log') && isZeroV(la)) return INF(-1);
+  if (DISC.has(n)) {
+    if (isInfI(T)) return null;
+    const t = approxV(T), h = 1e-9 * Math.max(1, Math.abs(t)); const a = numAt(e, v, t - h), b2 = numAt(e, v, t + h);
+    if (side > 0) return Number.isFinite(b2) ? Fl(b2) : null; if (side < 0) return Number.isFinite(a) ? Fl(a) : null;
+    if (a !== b2) return null;
+  }
+  const r = simpFn(e, las.map(simp));
+  const rv = approxV(r); if (!Number.isFinite(rv) && symVars(r).size === 0) return null;
+  return r;
+}
+
+/* ======================= definite integrals ======================= */
+function hasBad(e) {
+  switch (e.k) {
+    case 'P': return (isZeroV(e.b) && isNum(e.e) && val(e.e) < 0) || hasBad(e.b) || hasBad(e.e);
+    case 'Fn': return ((e.n === 'ln' || e.n === 'log') && isZeroV(e.a[0])) || e.a.some(hasBad);
+    case 'A': case 'M': return e.t.some(hasBad);
+  }
+  return false;
+}
+function validAt(s) { if (hasBad(s)) return false; if (symVars(s).size === 0) { const x = approxV(s); return Number.isFinite(x); } return true; }
+function samplePts(L, H, n = 300) {
+  const pts = [];
+  for (let i = 0; i < n; i++) {
+    const t = (i + 0.5) / n;
+    if (!isInfI(L) && !isInfI(H)) { const l = approxV(L), h = approxV(H); pts.push(l + (h - l) * t); }
+    else if (isInfI(L) && isInfI(H)) pts.push(Math.tan(Math.PI * (t - 0.5)) * 3);
+    else if (isInfI(H)) pts.push(approxV(L) + 3 * t / (1 - t));
+    else pts.push(approxV(H) - 3 * t / (1 - t));
+  }
+  return pts;
+}
+function continuousOn(b, F, v, L, H) {
+  if (!onlyVar(b, v) || !onlyVar(F, v)) return true;
+  const xs = samplePts(L, H); if (xs.some(x => !Number.isFinite(x))) return true;
+  let pf = NaN, pb = NaN, px = NaN;
+  for (const x of xs) {
+    const bv = numAt(b, v, x), fv = numAt(F, v, x);
+    if (!Number.isFinite(bv) || !Number.isFinite(fv)) return false;
+    if (Number.isFinite(pf) && Math.abs(fv - pf) > 50 * (Math.abs(bv) + Math.abs(pb)) * Math.abs(x - px) + 1e-6) return false;
+    pf = fv; pb = bv; px = x;
+  }
+  return true;
+}
+function singularOn(b, v, L, H) { // sign change through a pole between samples
+  if (!onlyVar(b, v)) return false;
+  const xs = samplePts(L, H, 400); if (xs.some(x => !Number.isFinite(x))) return false;
+  let px = xs[0], pb = numAt(b, v, px);
+  for (const x of xs.slice(1)) {
+    const bv = numAt(b, v, x);
+    if (!Number.isFinite(bv)) return true;
+    if (Math.sign(bv) !== Math.sign(pb) && Math.sign(pb) !== 0) {
+      let lo = px, hi = x, flo = pb;
+      for (let i = 0; i < 50; i++) { const m = (lo + hi) / 2, fm = numAt(b, v, m); if (!Number.isFinite(fm) || Math.abs(fm) > 1e9) return true; if (Math.sign(fm) === Math.sign(flo)) { lo = m; flo = fm; } else hi = m; }
+    }
+    px = x; pb = bv;
+  }
+  return false;
+}
+function decays(b, v) { const a = Math.abs(numAt(b, v, 1e4) * 1e4), c = Math.abs(numAt(b, v, -1e4) * 1e4); return a < 1e-3 && c < 1e-3; }
+function specialInt(b, v, L, H) {
+  const fs = b.k === 'M' ? b.t : [b]; const cs = fs.filter(f => !dep(f, v)), ds = fs.filter(f => dep(f, v)); const c = mulList(cs);
+  const zero = x => !isInfI(x) && isZeroV(x);
+  const full = isInfI(L) && L.s < 0 && isInfI(H) && H.s > 0, half = (zero(L) && isInfI(H) && H.s > 0) || (isInfI(L) && L.s < 0 && zero(H));
+  // Gaussian
+  if (ds.length === 1 && ds[0].k === 'P' && isS(ds[0].b, 'e') && (full || half)) {
+    const k = simp(div(ds[0].e, pow(S(v), N(2))));
+    if (!dep(k, v)) { const kv = approxV(k); if (Number.isFinite(kv) && kv >= 0) return null; const r = mul(c, pow(S('pi'), HALF), pow(neg(k), N(-1, 2))); return full ? r : mul(HALF, r); }
+  }
+  // x^n e^{kx} on [0, ∞)
+  if (zero(L) && isInfI(H) && H.s > 0) {
+    const ep = ds.find(f => f.k === 'P' && isS(f.b, 'e')), pv = ds.filter(f => f !== ep);
+    if (ep && pv.length <= 1) {
+      const Lk = linear(ep.e, v); let n = 0;
+      if (pv.length) { const f = pv[0]; if (isS(f, v)) n = 1; else if (f.k === 'P' && isS(f.b, v) && isInt(f.e) && f.e.p > 0) n = f.e.p; else n = -1; }
+      if (Lk && isZero(simp(Lk.b)) && n >= 0) { const kv = approxV(Lk.a); if (!(Number.isFinite(kv) && kv >= 0)) return mul(c, N(factN(n)), pow(neg(Lk.a), N(-n - 1))); }
+    }
+  }
+  // sin(av)/v
+  if (ds.length === 2 && (half || full)) {
+    const sn = ds.find(f => f.k === 'Fn' && f.n === 'sin'), iv = ds.find(f => f.k === 'P' && isS(f.b, v) && isNum(f.e) && val(f.e) === -1);
+    if (sn && iv) { const Lk = linear(sn.a[0], v); if (Lk && isZero(simp(Lk.b))) { const s = signOfI(Lk.a); if (s) return mul(c, N(s, full ? 1 : 2), S('pi')); } }
+  }
+  return null;
+}
+function defI(b, v, L, H) {
+  b = simp(b);
+  if (isInfI(L) && isInfI(H) && L.s === H.s) return ZERO;
+  if (!isInfI(L) && !isInfI(H) && key(L) === key(H)) return ZERO;
+  if (isInfI(L) && L.s > 0 && !isInfI(H) || (isInfI(H) && H.s < 0 && !isInfI(L))) { const r = defI(b, v, H, L); return r ? (isInfI(r) ? INF(-r.s) : simp(neg(r))) : null; }
+  if (hasOpaque(b)) return null;
+  if (singularOn(b, v, L, H)) return null;
+  const sym = (isInfI(L) && isInfI(H) && L.s === -H.s) || (!isInfI(L) && !isInfI(H) && key(simp(neg(L))) === key(H));
+  if (sym && isZero(simp(add(b, substI(b, v, neg(S(v))))))) { if (!isInfI(H) || (onlyVar(b, v) && decays(b, v))) return ZERO; }
+  const sp = specialInt(b, v, L, H); if (sp) return simp(sp);
+  uCount = 0; const F = integ(b, v); if (!F) return null;
+  if (!continuousOn(b, F, v, L, H)) return null;
+  const at = (B, sd) => { if (isInfI(B)) return limI(F, v, B, 0); const s = substI(F, v, B); if (validAt(s)) return s; return limI(F, v, B, sd); };
+  const FH = at(H, -1), FL = at(L, 1); if (!FH || !FL) return null;
+  if (isInfI(FH) || isInfI(FL)) { if (isInfI(FH) && isInfI(FL)) return FH.s === -FL.s ? INF(FH.s) : null; return isInfI(FH) ? FH : INF(-FL.s); }
+  return cancelPass(simp(add(FH, neg(FL))));
+}
+
+/* ======================= exact trig values by recognition ======================= */
+function radicalForm(x) {
+  if (!Number.isFinite(x)) return null;
+  const tol = 1e-12;
+  const r = ratApprox(x, 1000, tol); if (r) return N(r.p, r.q);
+  const NS = [2, 3, 5, 6, 10, 15];
+  for (const n of NS) { const s = Math.sqrt(n); for (let c = 1; c <= 8; c++) for (let b = -8; b <= 8; b++) { if (!b) continue; const a = c * x - b * s, ar = Math.round(a); if (Math.abs(a - ar) < 1e-11 && Math.abs(ar) <= 64) return simp(div(add(N(ar), mul(N(b), pow(N(n), HALF))), N(c))); } }
+  const PAIRS = [[6, 2], [3, 2], [10, 2], [5, 3], [15, 3], [10, 6], [15, 5]];
+  for (const [n1, n2] of PAIRS) for (let c = 1; c <= 8; c++) for (const b1 of [1, -1, 2, -2]) for (const b2 of [1, -1, 2, -2]) { if (Math.abs(c * x - (b1 * Math.sqrt(n1) + b2 * Math.sqrt(n2))) < 1e-11) return simp(div(add(mul(N(b1), pow(N(n1), HALF)), mul(N(b2), pow(N(n2), HALF))), N(c))); }
+  for (const c of [1, 2, 4, 8]) { const y = (c * x) ** 2; for (const n of [2, 3, 5]) { const s = Math.sqrt(n); for (let b = -6; b <= 6; b++) { if (!b) continue; const a = y - b * s, ar = Math.round(a); if (Math.abs(a - ar) < 1e-10 && Math.abs(ar) <= 40 && ar + b * s > 0) return simp(mul(N(Math.sign(x), c), pow(add(N(ar), mul(N(b), pow(N(n), HALF))), HALF))); } } }
+  return null;
+}
+function trigRecognize(n, c) { // n ∈ trig names, c rational coefficient of π
+  if (c.k !== 'N' || ![1, 2, 3, 4, 5, 6, 8, 10, 12, 24].includes(c.q)) return null;
+  const a = val(c) * Math.PI; const f = { sin: Math.sin, cos: Math.cos, tan: Math.tan, sec: t => 1 / Math.cos(t), csc: t => 1 / Math.sin(t), cot: t => 1 / Math.tan(t) }[n];
+  const x = f(a); if (!Number.isFinite(x) || Math.abs(x) > 1e8) return null;
+  return radicalForm(Math.abs(x) < 1e-14 ? 0 : x);
 }
 
 /* ======================= public API ======================= */
@@ -1047,6 +1635,7 @@ function isExactI(e) {
     case 'A': case 'M': return e.t.every(isExactI);
     case 'P': return isExactI(e.b) && isExactI(e.e);
     case 'Fn': return !e.user && e.a.every(isExactI);
+    case 'R': return !!(e.ast && e.ast.t === 'num' && e.ast.name);
   }
   return false;
 }
@@ -1062,13 +1651,23 @@ const API = {
   fraction: safe(fraction, null),
   isConstant: safe((ast, vars = ['x', 'y', 't', 'theta', 'r']) => { const fv = GE.freeVars(ast).vars; return !vars.some(v => fv.has(v)); }, false),
   evalExact: safe(ast => {
-    const value = evalAst(ast);
+    let value = evalAst(ast);
     const s = simp(fromAst(ast));
-    if (isExactI(s)) return { latex: latexI(s), value };
+    if (s.k === 'R' && s.ast && s.ast.t === 'num' && !Number.isFinite(s.ast.v)) return { latex: s.ast.v > 0 ? '\\infty' : '-\\infty', value: s.ast.v };
+    if (isExactI(s)) {
+      const nv = numEval(s, null); if (!(typeof value === 'number' && Number.isFinite(value)) && Number.isFinite(nv)) value = nv;
+      const cands = [latexI(s)]; try { cands.push(latexI(cancelPass(s)), latexI(expandI(s))); } catch (err) { }
+      return { latex: cands.reduce((m, c) => c && c.length < m.length ? c : m), value };
+    }
+    if (value === Infinity || value === -Infinity) return { latex: value > 0 ? '\\infty' : '-\\infty', value };
     return { latex: typeof value === 'number' ? exactNumber(value) : null, value };
   }, { latex: null, value: NaN }),
+  sumClosedForm: safe((body, v, lo, hi) => { const r = sumI(fromAst(body), v, bound(lo), bound(hi)); return r ? outAst(r) : null; }, null),
+  definiteIntegral: safe((body, v, lo, hi) => { const r = defI(fromAst(body), v, bound(lo), bound(hi)); return r ? outAst(r) : null; }, null),
+  limit: safe((ast, v, to, side = 0) => { const r = limI(fromAst(ast), v, bound(to), side || 0); return r ? outAst(r) : null; }, null),
+  zeta: safe(s => s === 1 ? Infinity : zetaNum(s), NaN),
   // internal helpers exposed for the app/tests
-  _: { fromAst, toAst, simp, key, expandI, latexI, integ, factorI },
+  _: { fromAst, toAst, simp, key, expandI, latexI, integ, factorI, cancelPass, sumI, limI, defI, numEval },
 };
 root.GCAS = API;
 if (typeof module !== 'undefined') module.exports = API;

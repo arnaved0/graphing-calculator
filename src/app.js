@@ -535,10 +535,25 @@ function draw3D() {
 
 /* ======================= expression list ======================= */
 const listEl = $('#list');
-const AUTO_OPS = [...E.FN_NAMES, 'pdf', 'cdf', 'lim'].filter(n => n.length > 1).join(' ');
+const AUTO_OPS = [...E.FN_NAMES, 'pdf', 'cdf', 'lim'].filter(n => n.length > 1 && !['sqrt', 'nthroot', 'cbrt'].includes(n)).join(' ');
 const MQCFG = { spaceBehavesLikeTab: true, leftRightIntoCmdGoes: 'up', restrictMismatchedBrackets: true, sumStartsWithNEquals: true, supSubsRequireOperand: true,
-  charsThatBreakOutOfSupSub: '+-=<>', autoSubscriptNumerals: true, autoCommands: 'pi theta tau sqrt sum prod int nthroot infty alpha beta gamma delta epsilon lambda mu sigma phi omega rho psi', autoOperatorNames: AUTO_OPS, maxDepth: 10 };
+  charsThatBreakOutOfSupSub: '+-=<>', autoSubscriptNumerals: true, autoCommands: 'pi theta tau sqrt sum prod int nthroot cbrt alpha beta gamma delta epsilon lambda mu sigma phi omega rho psi', autoOperatorNames: AUTO_OPS, maxDepth: 10 };
 let lastMF = null, silent = false;
+// Desmos-style typing shortcuts MathQuill lacks: "inf"/"infinity" -> ∞, "->" -> →
+function leftChars(mf, n) {
+  try { let node = mf.__controller.cursor[-1]; const out = []; for (let k = 0; k < n && node; k++) { out.unshift(node.ctrlSeq ? String(node.ctrlSeq).trim() : ''); node = node[-1]; } return out; } catch (e) { return []; }
+}
+function smartKeys(mf, el) {
+  let swallow = null, swT = 0;
+  el.addEventListener('focusout', () => { swallow = null; });
+  el.addEventListener('keydown', e => {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1) { swallow = null; return; }
+    if (swallow !== null && (performance.now() - swT > 1500 || !mf.latex())) swallow = null;
+    if (swallow !== null) { const cand = swallow + e.key; if ('ty'.startsWith(cand) || 'inity'.startsWith(cand)) { e.preventDefault(); e.stopPropagation(); swallow = (cand === 'ty' || cand === 'inity') ? null : cand; return; } swallow = null; }
+    if (e.key === '>') { const l = leftChars(mf, 1); if (l[0] === '-' || l[0] === '−') { e.preventDefault(); e.stopPropagation(); mf.keystroke('Backspace'); mf.cmd('\\to'); } return; }
+    if (e.key === 'f') { const l = leftChars(mf, 3), n = l.length; if (n >= 2 && l[n - 2] === 'i' && l[n - 1] === 'n' && !/^\\?[a-zA-Z]$/.test(n >= 3 ? l[0] : '')) { e.preventDefault(); e.stopPropagation(); mf.keystroke('Backspace'); mf.keystroke('Backspace'); mf.cmd('\\infty'); swallow = ''; swT = performance.now(); } }
+  }, true);
+}
 const GLYPH = {
   curve: '<svg viewBox="0 0 24 24" width="22" height="22"><path d="M3 15c2.5 0 3-7 5.5-7s3.5 9 6 9 3-6 6-6" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>',
   point: '<svg viewBox="0 0 24 24" width="22" height="22"><circle cx="12" cy="12" r="4.2" fill="currentColor"/></svg>',
@@ -572,7 +587,7 @@ function makeExpr(r) {
     enter: () => insertAfter(r, newExpr()), upOutOf: () => focusSibling(r, -1), downOutOf: () => focusSibling(r, 1),
     deleteOutOf: dir => { if (dir === MQ.L && !r.mf.latex()) deleteRow(r, true); },
   } });
-  silent = true; r.mf.latex(r.latex); silent = false;
+  silent = true; r.mf.latex(r.latex); silent = false; smartKeys(r.mf, span);
   span.addEventListener('focusin', () => { el.classList.add('foc'); lastMF = r.mf; select(r.id); });
   span.addEventListener('focusout', () => { el.classList.remove('foc'); updateRow(r); });
   span.addEventListener('keydown', e => {
@@ -669,7 +684,7 @@ function buildTable(r) {
       edit: () => { if (silent) return; const l = mf.latex(); if (!c) { if (!l) return; r.cols.push({ latex: l, cells: [], ...colStyle() }); buildTable(r); r.hmf[ci].focus(); r.hmf[ci].moveToRightEnd(); refresh(true); return; } c.latex = l; refresh(true); },
       enter: () => focusCell(r, ci, 0), downOutOf: () => focusCell(r, ci, 0), upOutOf: () => focusSibling(r, -1),
     } });
-    silent = true; mf.latex(c ? c.latex : ''); silent = false;
+    silent = true; mf.latex(c ? c.latex : ''); silent = false; smartKeys(mf, span);
     span.addEventListener('focusin', () => { lastMF = mf; select(r.id); });
     r.hmf[ci] = mf;
     const ico = th.querySelector('.ico');
@@ -687,7 +702,7 @@ function buildTable(r) {
         enter: () => focusCell(r, ci, ri + 1), downOutOf: () => focusCell(r, ci, ri + 1), upOutOf: () => ri ? focusCell(r, ci, ri - 1) : r.hmf[ci].focus(),
         moveOutOf: dir => focusCell(r, ci + (dir === MQ.R ? 1 : -1), ri),
       } });
-      silent = true; mf.latex(c.cells[ri] || ''); silent = false;
+      silent = true; mf.latex(c.cells[ri] || ''); silent = false; smartKeys(mf, span);
       span.addEventListener('focusin', () => { lastMF = mf; select(r.id); });
       span.addEventListener('keydown', e => { if (e.key === 'Tab') { e.preventDefault(); e.stopPropagation(); focusCell(r, ci + (e.shiftKey ? -1 : 1), ri); } }, true);
       (r.cmf[ci] = r.cmf[ci] || [])[ri] = mf;
@@ -736,7 +751,7 @@ function glyphFor(r, res) {
   return 'curve';
 }
 function valueForms(res) {
-  const f = ['dec']; if (res.frac && !/^-?\d+$/.test(res.frac)) f.push('frac');
+  const f = ['dec']; if (res.frac && !/^-?\d+$/.test(res.frac) && !E.isC(res.value)) f.push('frac');
   if (res.exact && res.exact !== res.frac && !/^-?\d+$/.test(res.exact)) f.push('exact');
   return f;
 }
@@ -751,7 +766,7 @@ function updateRow(r) {
   el.style.setProperty('--c', r.color);
   const ico = el.querySelector('.ico'), gx = el.querySelector('.gx'), ex = el.querySelector('.ex');
   ico.className = 'ico'; ico.title = ''; let ih = '';
-  const forms = typeof res.value === 'number' && !res.error ? valueForms(res) : ['dec'];
+  const forms = (typeof res.value === 'number' || E.isC(res.value)) && !res.error ? valueForms(res) : ['dec'];
   if (state.edit && !res.error && res.graph) { ico.classList.add('on', 'plain'); }
   else if (res.error && !focused) { ico.classList.add('err'); ih = ERR_ICON; ico.title = res.error; }
   else if (res.error) ico.classList.add('none');
@@ -765,7 +780,7 @@ function updateRow(r) {
   } else { gx.innerHTML = ''; r.playing = false; }
   let kind = res.error ? (res.missing && res.missing.length ? 'miss' : (focused ? '' : 'err')) : res.slider ? 'slider' : res.reg ? 'reg' : res.sym ? 'sym' : (res.value !== undefined) ? 'val' : res.domain ? 'dom' : '';
   if (res.point && res.value === undefined && !res.error && !res.sym && state.mode === '2d') kind = 'pt';
-  const sig = kind + '|' + (kind === 'miss' ? res.missing.join(',') : '');
+  const sig = kind + '|' + (kind === 'miss' ? res.missing.join(',') : '') + (res.symFree ? '|f' : '');
   if (ex.dataset.sig !== sig) { ex.dataset.sig = sig; ex.innerHTML = ''; }
   if (kind === 'err') { ex.innerHTML = `<div class="errmsg"></div>`; ex.firstChild.textContent = res.error; }
   else if (kind === 'miss' && !ex.firstChild) {
@@ -775,7 +790,10 @@ function updateRow(r) {
   }
   else if (kind === 'val') {
     if (!ex.firstChild) ex.innerHTML = `<div class="valrow"><span class="eq">=</span><span class="val"></span></div>`;
-    const box = ex.querySelector('.val'), v = res.value, f = forms.includes(r.vfmt) ? r.vfmt : 'dec';
+    const box = ex.querySelector('.val'), v = res.value;
+    const f = E.isC(v) && !r.vfmtTouched && forms.includes('exact') ? 'exact' : forms.includes(r.vfmt) ? r.vfmt : 'dec';
+    box.classList.toggle('cyc', forms.length > 1); box.title = forms.length > 1 ? 'Click to switch decimal / exact form' : '';
+    box.onclick = () => { if (forms.length < 2) return; const i = forms.indexOf(f); r.vfmt = forms[(i + 1) % forms.length]; r.vfmtTouched = true; updateRow(r); commit(); };
     ex.querySelector('.eq').hidden = typeof v === 'number' && Number.isNaN(v);
     const key = f + '|' + E.fmt(v) + (res.exact || '');
     if (box.dataset.k !== key) {
@@ -785,8 +803,15 @@ function updateRow(r) {
     }
   }
   else if (kind === 'sym') {
-    if (!ex.firstChild) ex.innerHTML = `<div class="valrow"><span class="eq">=</span><span class="val sym"><span></span></span></div>`;
+    if (!ex.firstChild) ex.innerHTML = `<div class="valrow"><span class="eq">=</span><span class="val sym"><span></span></span></div><div class="sugg free" hidden></div>`;
     const box = ex.querySelector('.val'); if (box.dataset.k !== res.sym) { box.dataset.k = res.sym; MQ.StaticMath(box.firstChild).latex(res.sym); }
+    const sg = ex.querySelector('.sugg.free'), miss = res.symFree && res.missing ? res.missing : [];
+    if (sg.dataset.m !== miss.join(',')) {
+      sg.dataset.m = miss.join(','); sg.hidden = !miss.length;
+      sg.innerHTML = miss.length ? `<span>add slider:</span>${miss.map(v => `<button data-v="${esc(v)}"></button>`).join('')}${miss.length > 1 ? '<button class="all" data-all="1">all</button>' : ''}` : '';
+      sg.querySelectorAll('button[data-v]').forEach(b => MQ.StaticMath(b).latex(nameToLatex(b.dataset.v)));
+      sg.querySelectorAll('button').forEach(b => b.onclick = () => addSliders(r, b.dataset.all ? miss : [b.dataset.v]));
+    }
   }
   else if (kind === 'pt') {
     if (!ex.firstChild) { ex.innerHTML = `<label class="lbl"><input type="checkbox"> Label</label>`; const cb = ex.querySelector('input'); cb.onchange = () => { r.label = cb.checked; requestDraw(); commit(); }; }
@@ -1158,8 +1183,8 @@ menu.innerHTML = `<button data-m="new">New blank graph</button><button data-m="o
 menu.querySelectorAll('button').forEach(b => b.onclick = () => { menu.hidden = true; if (b.dataset.i) loadExample(EXAMPLES[+b.dataset.i]); else if (b.dataset.m === 'new') loadExample(EXAMPLES[0]); else if (b.dataset.m === 'open') $('#fileIn').click(); else saveFile(); });
 $('#menuBtn').onclick = () => { menu.hidden = !menu.hidden; };
 $('#help').innerHTML = `<h3>Quick reference</h3>
-<b>Typing</b><p>^ exponent · / fraction · sqrt √ · pi π · theta θ · infty ∞<br>int ∫ (leave bounds empty for an indefinite integral) · sum Σ · prod Π<br>lim, then _ and x-&gt;a (or x-&gt;∞, x-&gt;0^+) · d/dx · f'(x) · f^(n)(x) · d^n/dx^n<br>[1...10] lists · [[1,2],[3,4]] matrices · {x&lt;0: −x, x} piecewise<br>y₁ ~ mx₁ + b regression · " starts a note</p>
-<b>Results</b><p>Click the a/b circle beside a number to switch decimal, fraction and exact (π, √) form. Derivatives, indefinite integrals and simplify/expand/factor show their formula.</p>
+<b>Typing</b><p>^ exponent · / fraction · sqrt √ · pi π · theta θ · inf ∞ · -&gt; →<br>int ∫ (leave bounds empty for an indefinite integral) · sum Σ · prod Π<br>lim, then _ and x-&gt;a (or x-&gt;∞, x-&gt;0^+) · d/dx · f'(x) · f^(n)(x) · d^n/dx^n<br>[1...10] lists · [[1,2],[3,4]] matrices · {x&lt;0: −x, x} piecewise<br>y₁ ~ mx₁ + b regression · " starts a note</p>
+<b>Results</b><p>Answers are exact whenever possible (sums, integrals, limits, derivatives at a point): click the a/b circle beside a number to switch decimal, fraction and exact form. Derivatives, indefinite integrals and simplify/expand/factor show their formula. Letters you have not defined give an answer in terms of them, e.g. f(a+b), and sliders are still offered.</p>
 <b>Complex</b><p>Complex Mode (wrench) gives sqrt(−4) = 2i. A function of z, like f(z)=z²−1, is drawn by domain colouring; pick Phase, |f|, Re, Im or Grid map under it. Shift-click the graph to read f(z).</p>
 <b>Linear algebra</b><p>det, inv, A^T, rref, trace, rank, eigenvalues, dot, cross, norm, proj, vector(P,Q), transform(A)</p>
 <b>3D</b><p>Switch with 2D/3D at the top. z=f(x,y), implicit F(x,y,z)=0, (x(t),y(t),z(t)), (x(u,v),y(u,v),z(u,v)), ρ=f(θ,φ), r=f(θ,z), z=f(r,θ). Drag to rotate, shift-drag to pan.</p>
