@@ -214,3 +214,12 @@ body.reverse .cb{background:#333;border-color:#555;color:#ddd}
   #keypad .kg.l,#keypad .kg.m{grid-template-columns:repeat(4,40px)}
   #keypad .kg.r{grid-template-columns:repeat(2,46px)}
 }
+
+.base{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;margin:2px 0 4px 2px;font:15px "Times New Roman",serif;color:#444}
+.base .bh{font:11px var(--ui);color:#888;text-transform:uppercase;letter-spacing:.04em;margin-right:2px}
+.base.need .bh{color:#d9822b}
+.base .bc{display:inline-flex;align-items:center;white-space:nowrap}
+.base input{width:40px;border:0;border-bottom:1px solid #aaa;font:15px "Times New Roman",serif;text-align:center;padding:1px;outline:none;background:transparent}
+.base input:focus{border-bottom-color:var(--blue)}
+.base .rm,.base .add{border:0;background:none;color:#999;cursor:pointer;font:15px var(--ui);padding:0 3px;line-height:1}
+.base .rm:hover,.base .add:hover{color:var(--blue)}

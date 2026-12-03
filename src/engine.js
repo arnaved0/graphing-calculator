@@ -1728,7 +1728,21 @@ function analyze(rows, opts = {}) {
     const res = R(id);
     const m = missingIn(res.body, new Set(res.params));
     if (!setMissing(res, m)) { fnDefs.delete(name); continue; }
-    try { UF[name] = mkUF(res.body, res.params, name); }
+    let base = null;
+    const brow = rows.find(r => r.id === id);
+    if (brow && Array.isArray(brow.base)) {
+      base = [];
+      for (const b of brow.base) {
+        if (!b || !String(b.a ?? '').trim() || !String(b.v ?? '').trim()) continue;
+        try {
+          const as = String(b.a).split(',').map(t => compile(parseTokens(lex(t.trim()), fnNames)));
+          const vf = compile(parseTokens(lex(String(b.v).trim()), fnNames));
+          if (as.length === res.params.length) base.push({ as, vf });
+        } catch (e) { }
+      }
+    }
+    res.recursive = isRecursive(name); res.ownBase = JSON.stringify(res.body).includes('"t":"pw"');
+    try { UF[name] = mkUF(res.body, res.params, name, base); }
     catch (e) { res.error = e.message; fnDefs.delete(name); }
   }
   // derivative functions f', f'' ... referenced anywhere
@@ -1790,7 +1804,7 @@ function isRecursive(name) {
   }
   return false;
 }
-function mkUF(body, params, name) {
+function mkUF(body, params, name, base) {
   const ctx = mkCtx(); params.forEach((p, i) => ctx.P.set(p, i)); ctx.n = params.length;
   const f = compile(body, ctx);
   const call = (S, A) => {
@@ -1799,10 +1813,16 @@ function mkUF(body, params, name) {
     try { return f(S, A); } catch (e) { if (e instanceof RangeError) return NaN; throw e; } finally { ufDepth--; }
   };
   if (!name || !isRecursive(name)) return call;
-  const memo = new Map(); let warming = false;
+  const memo = new Map(); let warming = false, bases = null;
   const mcall = (S, A) => {
     let key = null;
-    if (A.every(num)) { key = A.length === 1 ? A[0] : A.join(','); const v = memo.get(key); if (v !== undefined) return v; }
+    if (A.every(num)) {
+      key = A.length === 1 ? A[0] : A.join(','); const v = memo.get(key); if (v !== undefined) return v;
+      if (base && base.length) {
+        if (!bases) { bases = []; for (const b of base) { try { const as = b.as.map(f => f(S, [])), v = b.vf(S, []); if (as.every(num)) bases.push({ as, v }); } catch (e) { } } }
+        for (const b of bases) if (b.as.every((x, i) => Math.abs(x - A[i]) <= 1e-12 * Math.max(1, Math.abs(x)))) { memo.set(key, b.v); return b.v; }
+      }
+    }
     if (key !== null && ufDepth === 0 && !warming && A.length === 1 && Number.isInteger(A[0]) && Math.abs(A[0]) > 150 && Math.abs(A[0]) <= 1e6) {
       // fill the memo in steps so each evaluation only recurses a little
       warming = true; const n = A[0], sg = Math.sign(n);

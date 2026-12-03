@@ -27,7 +27,7 @@ let results = new Map(), items = [], selectedId = null;
 
 /* ======================= analysis ======================= */
 function engineRows() {
-  return state.rows.map(r => r.type === 'table' ? { id: r.id, type: 'table', cols: r.cols.map(c => ({ latex: c.latex, cells: c.cells })) } : r.type === 'note' ? { id: r.id, type: 'note' } : { id: r.id, type: 'expr', latex: r.latex, tmin: r.tmin, tmax: r.tmax, umin: r.umin, umax: r.umax, vmin: r.vmin, vmax: r.vmax });
+  return state.rows.map(r => r.type === 'table' ? { id: r.id, type: 'table', cols: r.cols.map(c => ({ latex: c.latex, cells: c.cells })) } : r.type === 'note' ? { id: r.id, type: 'note' } : { id: r.id, type: 'expr', latex: r.latex, base: r.base, tmin: r.tmin, tmax: r.tmax, umin: r.umin, umax: r.umax, vmin: r.vmin, vmax: r.vmax });
 }
 function analyze() {
   E.ANG = state.set.deg ? Math.PI / 180 : 1;
@@ -783,7 +783,7 @@ function deleteRow(r, focusPrev) {
   if (focusPrev && i > 0) focusRow(state.rows[i - 1]);
 }
 function convertToNote(r) { const i = state.rows.indexOf(r); const n = newNote(''); state.rows.splice(i, 1, n); n.el = makeRow(n); r.el.replaceWith(n.el); ensureGhost(true); refresh(); commit(); focusRow(n); }
-function ensureGhost(append) { const last = state.rows[state.rows.length - 1]; if (!last || last.type !== 'expr' || last.latex.trim() !== '') { const nr = newExpr(); colorIdx--; state.rows.push(nr); if (append) { nr.el = makeRow(nr); listEl.appendChild(nr.el); } } }
+function ensureGhost(append) { const last = state.rows[state.rows.length - 1]; if (!last || last.type !== 'expr' || last.latex.trim() !== '') { const nr = newExpr(); colorIdx--; const used = state.rows.filter(r => (r.type === 'expr' && r.latex.trim()) || r.type === 'table').length; nr.color = COLORS[used % COLORS.length]; colorIdx = used; state.rows.push(nr); if (append) { nr.el = makeRow(nr); listEl.appendChild(nr.el); } } }
 function select(id) {
   if (selectedId === id) return;
   selectedId = id;
@@ -882,6 +882,8 @@ function updateRow(r) {
   }
   else if (kind === 'slider') sliderUI(r, res, ex);
   else if (kind === 'dom') domainUI(r, res, ex);
+  { const want = res.kind === 'fndef' && !res.error && res.recursive && (!res.ownBase || (r.base && r.base.some(b => b.a || b.v)));
+    let bx = ex.querySelector('.base'); if (want) baseUI(r, res, ex); else if (bx) bx.remove(); }
   if (res.complexFn && !res.error) {
     if (ex.querySelector('.cview') && ex.querySelector('.cview').dataset.m !== state.mode) ex.querySelector('.cview').remove();
     if (!ex.querySelector('.cview')) { const d = document.createElement('div'); d.className = 'cview'; d.dataset.m = state.mode; d.innerHTML = (state.mode === '3d' ? [['domain', 'Height |f|'], ['real', 'Height Re f'], ['imag', 'Height Im f'], ['phase', 'Height arg f']] : [['domain', 'Domain coloring'], ['phase', 'Phase'], ['modulus', 'Modulus'], ['real', 'Real'], ['imag', 'Imaginary'], ['grid', 'Grid map']]).map(([k, l]) => `<button data-k="${k}">${l}</button>`).join(''); ex.appendChild(d); d.querySelectorAll('button').forEach(b => b.onclick = () => { r.cview = b.dataset.k; updateRow(r); requestDraw(); commit(); }); }
@@ -902,6 +904,25 @@ function domainUI(r, res, ex) {
   if (document.activeElement !== b) b.value = r.tmax != null ? fmtNum(r.tmax, 4) : (isP ? '12π' : '1');
 }
 function bindDom(r, ex) { ex.querySelectorAll('input').forEach(l => { l.setAttribute('aria-label', l.dataset.k); l.addEventListener('change', () => { const val = evalConst(l.value); r[l.dataset.k] = isFinite(val) ? val : null; refresh(); commit(); }); l.addEventListener('keydown', e => { if (e.key === 'Enter') l.blur(); }); }); }
+// base cases for a recursive function, typed in small boxes under it: f(0) = 1, f(1) = 1, …
+function baseUI(r, res, ex) {
+  if (!Array.isArray(r.base) || !r.base.length) r.base = [{ a: '0', v: '' }];
+  let bx = ex.querySelector('.base');
+  const nm = esc(E.dispName(res.name)), sig = r.base.length + '|' + nm;
+  if (!bx || bx.dataset.sig !== sig) {
+    if (!bx) { bx = document.createElement('div'); bx.className = 'base'; ex.appendChild(bx); }
+    bx.dataset.sig = sig;
+    bx.innerHTML = `<span class="bh">base case${r.base.length > 1 ? 's' : ''}</span>` + r.base.map((b, i) => `<span class="bc"><i>${nm}</i>(<input data-i="${i}" data-k="a" aria-label="Base case input" placeholder="0">)&thinsp;=&thinsp;<input data-i="${i}" data-k="v" aria-label="Base case value" placeholder="?">${r.base.length > 1 ? `<button class="rm" data-i="${i}" aria-label="Remove base case">×</button>` : ''}</span>`).join('') + `<button class="add" aria-label="Add a base case">+</button>`;
+    bx.querySelectorAll('input').forEach(inp => {
+      inp.addEventListener('input', () => { r.base[+inp.dataset.i][inp.dataset.k] = inp.value; refresh(); commitSoon(); });
+      inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); inp.blur(); } e.stopPropagation(); });
+    });
+    bx.querySelectorAll('.rm').forEach(b => b.onclick = () => { r.base.splice(+b.dataset.i, 1); refresh(); commit(); });
+    bx.querySelector('.add').onclick = () => { const last = r.base[r.base.length - 1], n = Number(last && last.a); r.base.push({ a: Number.isFinite(n) && String(last.a).trim() !== '' ? String(n + 1) : '', v: '' }); refresh(); commit(); setTimeout(() => { const ins = ex.querySelectorAll('.base input[data-k="v"]'); ins[ins.length - 1]?.focus(); }); };
+  }
+  bx.querySelectorAll('input').forEach(inp => { if (document.activeElement !== inp) inp.value = r.base[+inp.dataset.i][inp.dataset.k] ?? ''; });
+  const empty = !r.base.some(b => String(b.v ?? '').trim()); bx.classList.toggle('need', empty);
+}
 function sliderUI(r, res, ex) {
   const cur = res.slider.value;
   if (cur < r.smin) r.smin = Math.floor(cur); if (cur > r.smax) r.smax = Math.ceil(cur);
@@ -1231,7 +1252,7 @@ const EXAMPLES = [
   { name: '3D: surfaces & vectors', mode: '3d', rows: ['z=\\sin\\left(x\\right)\\cos\\left(y\\right)', 'x^2+y^2+z^2=9', '\\operatorname{vector}\\left(\\left(0,0,0\\right),\\left(3,2,4\\right)\\right)', '\\left(\\cos\\left(4\\pi t\\right),\\sin\\left(4\\pi t\\right),6t-3\\right)'] },
   { name: '3D: complex functions', mode: '3d', rows: ['f\\left(z\\right)=\\frac{z^3-1}{z}'] },
   { name: '3D: spherical & cylindrical', mode: '3d', rows: ['\\rho=2+\\frac{1}{2}\\sin\\left(4\\theta\\right)\\sin\\left(3\\phi\\right)', 'r=1+\\frac{\\cos\\left(3z\\right)}{3}', 'x+y+2z=6'] },
-  { name: 'Recursive functions', view: [-2, 30, -15, 125], rows: ['"A function can call itself; give it a base case with { }. Functions of n are drawn as stem plots: here the Collatz stopping times C(n). The red curve is the recursive blancmange (Takagi) curve; raise N for more detail.', { l: 'f\\left(n\\right)=\\left\\{n=0:1,nf\\left(n-1\\right)\\right\\}', hidden: true }, 'f\\left(10\\right)', { l: 'F\\left(n\\right)=\\left\\{n\\le1:n,F\\left(n-1\\right)+F\\left(n-2\\right)\\right\\}', hidden: true }, 'F\\left(50\\right)', 'C\\left(n\\right)=\\left\\{n=1:0,\\operatorname{mod}\\left(n,2\\right)=0:1+C\\left(\\frac{n}{2}\\right),1+C\\left(3n+1\\right)\\right\\}', 'T\\left(x,k\\right)=\\left\\{k=0:0,\\left|x-\\operatorname{round}\\left(x\\right)\\right|+\\frac{T\\left(2x,k-1\\right)}{2}\\right\\}', 'y=40T\\left(\\frac{x}{8},N\\right)', 'N=6'] },
+  { name: 'Recursive functions', view: [-2, 30, -15, 125], rows: ['"A function can call itself. Type its base cases in the small boxes under it (f(0) = 1), or put them inside { } like C(n) below. Functions of n are drawn as stem plots: here the Collatz stopping times C(n). The red curve is the recursive blancmange (Takagi) curve; raise N for more detail.', { l: 'f\\left(n\\right)=n\\cdot f\\left(n-1\\right)', base: [{ a: '0', v: '1' }], hidden: true }, 'f\\left(10\\right)', { l: 'F\\left(n\\right)=F\\left(n-1\\right)+F\\left(n-2\\right)', base: [{ a: '0', v: '0' }, { a: '1', v: '1' }], hidden: true }, 'F\\left(50\\right)', 'C\\left(n\\right)=\\left\\{n=1:0,\\operatorname{mod}\\left(n,2\\right)=0:1+C\\left(\\frac{n}{2}\\right),1+C\\left(3n+1\\right)\\right\\}', 'T\\left(x,k\\right)=\\left\\{k=0:0,\\left|x-\\operatorname{round}\\left(x\\right)\\right|+\\frac{T\\left(2x,k-1\\right)}{2}\\right\\}', 'y=40T\\left(\\frac{x}{8},N\\right)', 'N=6'] },
   { name: 'Signals: Fourier transform', view: [-12, 12, -1.2, 2.8], rows: ['"A rectangular pulse of width w and its Fourier transform X(ω) (a sinc). Drag w: a narrower pulse has a wider spectrum.', 'x\\left(t\\right)=\\operatorname{rect}\\left(\\frac{t}{w}\\right)', 'w=2', 'X\\left(\\omega\\right)=\\operatorname{fourier}\\left(x,\\omega\\right)', '\\operatorname{fourier}\\left(x,0\\right)'] },
   { name: 'Signals: Laplace transform & s-plane', rows: ['"F(s) is found exactly and drawn over the s-plane by domain colouring: poles are where every colour meets. Try the 3D view to see |F(s)| spike at the poles.', { l: 'f\\left(t\\right)=e^{-at}\\sin\\left(bt\\right)u\\left(t\\right)', hidden: true }, 'a=1', 'b=3', 'F\\left(s\\right)=\\operatorname{laplace}\\left(f,s\\right)', '\\operatorname{polezero}\\left(F\\right)'] },
   { name: 'Signals: poles, zeros & Bode plot', view: [-2, 4, -40, 30], rows: ['"Bode plot of H(s) with a log frequency axis: x = log₁₀ω. Solid: gain in dB. Dashed: phase in degrees ÷ 10. Move the zero and the damping.', { l: 'H\\left(s\\right)=\\frac{100\\left(s+c\\right)}{s^2+2\\zeta\\omega_n s+\\omega_n^2}', hidden: true }, 'c=1', '\\zeta=0.2', '\\omega_n=10', 'y=\\operatorname{bodemag}\\left(H,10^x\\right)', { l: 'y=\\frac{\\operatorname{bodephase}\\left(H,10^x\\right)}{10}', ls: 'dashed' }, { l: '\\operatorname{polezero}\\left(H\\right)', hidden: true }, { l: '\\operatorname{nyquist}\\left(H\\right)', hidden: true }] },
@@ -1261,7 +1282,7 @@ $('#help').innerHTML = `<h3>Quick reference</h3>
 <b>Results</b><p>Answers are exact whenever possible (sums, integrals, limits, derivatives at a point): click the a/b circle beside a number to switch decimal, fraction and exact form. Derivatives, indefinite integrals and simplify/expand/factor show their formula. Letters you have not defined give an answer in terms of them, e.g. f(a+b), and sliders are still offered.</p>
 <b>Complex</b><p>Complex Mode (wrench) gives sqrt(−4) = 2i. A function of z, like f(z)=z²−1, is drawn by domain colouring; pick Phase, |f|, Re, Im or Grid map under it. Shift-click the graph to read f(z).</p>
 <b>Signals &amp; systems</b><p>u(t) step, rect, tri, sinc, ramp, square, sawtooth, triangle · j = √−1, cis(θ), phasor(V) · x(t)=… plots a signal, x(n)=… a stem plot · fourier(x, ω), ifourier(X, t), conv(f, g, t), fft(L), ifft(L) · laplace(f, s) gives F(s) exactly when it can; F(s) is drawn over the s-plane (and in 3D) · polezero(H), poles(H), zeros(H), bodemag(H, ω) in dB, bodephase(H, ω) in degrees (use 10^x for a log axis), nyquist(H). The first argument is a function name or an expression in t (or s).</p>
-<b>Recursion</b><p>A function may call itself (or another function that calls it back): f(n) = {n=0: 1, n·f(n−1)}. Results are remembered, so F(n) = {n≤1: n, F(n−1)+F(n−2)} is fast even for F(1000). Functions of n or k are drawn as stem plots; functions of x as curves.</p>
+<b>Recursion</b><p>A function may call itself (or another function that calls it back): type f(n) = n·f(n−1) and fill in the base case box that appears under it, f(0) = 1 (+ adds more, e.g. F(0) = 0, F(1) = 1). A base case can also go inside the definition: f(n) = {n=0: 1, n·f(n−1)}. Results are remembered, so F(n) = {n≤1: n, F(n−1)+F(n−2)} is fast even for F(1000). Functions of n or k are drawn as stem plots; functions of x as curves.</p>
 <b>Linear algebra</b><p>det, inv, A^T, rref, trace, rank, eigenvalues, dot, cross, norm, proj, vector(P,Q), transform(A)</p>
 <b>3D</b><p>Switch with 2D/3D at the top. Complex functions such as f(z)=z²−1 are drawn over the Re/Im plane, height |f| (or Re f, Im f, arg f) and coloured by phase. z=f(x,y), implicit F(x,y,z)=0, (x(t),y(t),z(t)), (x(u,v),y(u,v),z(u,v)), ρ=f(θ,φ), r=f(θ,z), z=f(r,θ). Drag to rotate, shift-drag to pan.</p>
 <b>Editing</b><p>Select text and type ( or ) to wrap it · Enter new row · ↑↓ move rows · drag the number to reorder · gear = edit list · Ctrl+Z/Y · Ctrl+S/O</p>`;
