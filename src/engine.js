@@ -1728,7 +1728,7 @@ function analyze(rows, opts = {}) {
     const res = R(id);
     const m = missingIn(res.body, new Set(res.params));
     if (!setMissing(res, m)) { fnDefs.delete(name); continue; }
-    try { UF[name] = mkUF(res.body, res.params); }
+    try { UF[name] = mkUF(res.body, res.params, name); }
     catch (e) { res.error = e.message; fnDefs.delete(name); }
   }
   // derivative functions f', f'' ... referenced anywhere
@@ -1777,10 +1777,42 @@ function analyze(rows, opts = {}) {
   }
   return { results, items };
 }
-function mkUF(body, params) {
+// User functions. Recursive ones (f(n) = {n=0: 1, n·f(n−1)}) are memoised, share one depth limit
+// with any function they call, and warm their memo bottom-up so deep integer recursion doesn't
+// overflow the stack.
+let ufDepth = 0;
+const UF_MAX_DEPTH = 1000;
+function isRecursive(name) {
+  const seen = new Set(), stack = [name];
+  while (stack.length) {
+    const d = DEFS[stack.pop()]; if (!d) continue;
+    for (const c of freeVars(d.body, new Set(d.params)).calls) { if (c === name) return true; if (!seen.has(c)) { seen.add(c); stack.push(c); } }
+  }
+  return false;
+}
+function mkUF(body, params, name) {
   const ctx = mkCtx(); params.forEach((p, i) => ctx.P.set(p, i)); ctx.n = params.length;
-  const f = compile(body, ctx); let depth = 0;
-  return (S, A) => { if (++depth > 2000) { depth--; return NaN; } try { return f(S, A); } finally { depth--; } };
+  const f = compile(body, ctx);
+  const call = (S, A) => {
+    if (ufDepth >= UF_MAX_DEPTH) return NaN;
+    ufDepth++;
+    try { return f(S, A); } catch (e) { if (e instanceof RangeError) return NaN; throw e; } finally { ufDepth--; }
+  };
+  if (!name || !isRecursive(name)) return call;
+  const memo = new Map(); let warming = false;
+  const mcall = (S, A) => {
+    let key = null;
+    if (A.every(num)) { key = A.length === 1 ? A[0] : A.join(','); const v = memo.get(key); if (v !== undefined) return v; }
+    if (key !== null && ufDepth === 0 && !warming && A.length === 1 && Number.isInteger(A[0]) && Math.abs(A[0]) > 150 && Math.abs(A[0]) <= 1e6) {
+      // fill the memo in steps so each evaluation only recurses a little
+      warming = true; const n = A[0], sg = Math.sign(n);
+      try { for (let k = n % 100; Math.abs(k) < Math.abs(n); k += 100 * sg) mcall(S, [k]); } finally { warming = false; }
+    }
+    const v = call(S, A);
+    if (key !== null) { if (memo.size > 200000) memo.clear(); memo.set(key, v); }
+    return v;
+  };
+  return mcall;
 }
 function evalCell(text, fnNames, evalVar) {
   const s = String(text).trim(); if (!s) return NaN;

@@ -7,6 +7,8 @@ A Desmos-style graphing calculator built from scratch. It runs in the browser, w
 
 ## Features
 
+**New in v2.4:** recursive functions — a function can call itself or another function that calls it back, e.g. f(n) = {n=0: 1, n·f(n−1)} or Fibonacci F(n) = {n≤1: n, F(n−1)+F(n−2)}. Results are memoised so deep or branching recursion stays fast; functions of n are graphed as stem plots and functions of x as curves.
+
 **New in v2.3:** signals & systems for electrical engineering — unit step `u(t)`, `rect`, `tri`, `sinc`, `ramp`, `square`, `sawtooth`, `triangle`; `j` as the imaginary unit, `cis(θ)` and `phasor(V)` arrows; `x(t)=…` signals and `x(n)=…` stem plots; `fourier(x, ω)`, `ifourier(X, t)`, `conv(f, g, t)` and `fft`/`ifft` of lists; `laplace(f, s)` with an exact F(s) (polynomials, exponentials, sin/cos/sinh/cosh, steps, ramps, rect, tri and time shifts) drawn over the s-plane in 2D and 3D; `polezero(H)`, `poles(H)`, `zeros(H)`, `bodemag(H, ω)`, `bodephase(H, ω)` and `nyquist(H)`. Eight new examples cover each of these.
 
 **New in v2.2:** complex functions in 3D — f(z) is drawn over the complex plane (x = Re z, y = Im z) with height |f|, Re f, Im f or arg f, coloured by phase.
