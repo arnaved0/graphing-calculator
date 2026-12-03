@@ -130,7 +130,7 @@ function drawGrid() {
 }
 
 /* ---------- sampling ---------- */
-function sampleExplicit(f, u0, u1, n, k) {
+function sampleExplicit(f, u0, u1, n, k, join) {
   const out = []; let cur = null, pu = NaN, pv = NaN;
   const du = (u1 - u0) / n;
   const finish = () => { if (cur && cur.length >= 2) out.push(cur); cur = null; };
@@ -146,7 +146,7 @@ function sampleExplicit(f, u0, u1, n, k) {
     } else if (Math.abs(v - pv) * k > 4) {
       let a = pu, b = u, fa = pv, fb = v, brk = false;
       for (let j = 0; j < 44; j++) { const m = (a + b) / 2, fm = f(m); if (!Number.isFinite(fm)) { brk = true; break; } if (Math.abs(fm - fa) > Math.abs(fb - fm)) { b = m; fb = fm; } else { a = m; fa = fm; } }
-      if (brk || Math.abs(fb - fa) * k > 2) { cur.push(a, fa); finish(); cur = [b, fb]; }
+      if (brk || Math.abs(fb - fa) * k > 2) { cur.push(a, fa); if (join && !brk && Math.abs(fa) < 1e6 && Math.abs(fb) < 1e6) cur.push(b, fb); else { finish(); cur = [b, fb]; } }
     }
     cur.push(u, v); pu = u; pv = v;
   }
@@ -287,8 +287,8 @@ function draw() {
     try {
       if (it.type === 'fx') {
         const showIm = (it.row.showIm || it.cplx) && it.fim;
-        it.paths = sampleExplicit(showIm ? it.fre : it.f, x0, x1, Math.ceil(W * 1.2), V.ky).map(p => { for (let i = 0; i < p.length; i += 2) { p[i] = sx(p[i]); p[i + 1] = CL(sy(p[i + 1])); } return p; });
-        if (showIm) it.ipaths = sampleExplicit(it.fim, x0, x1, Math.ceil(W * 1.2), V.ky).map(p => { for (let i = 0; i < p.length; i += 2) { p[i] = sx(p[i]); p[i + 1] = CL(sy(p[i + 1])); } return p; });
+        it.paths = sampleExplicit(showIm ? it.fre : it.f, x0, x1, Math.ceil(W * 1.2), V.ky, it.jumps).map(p => { for (let i = 0; i < p.length; i += 2) { p[i] = sx(p[i]); p[i + 1] = CL(sy(p[i + 1])); } return p; });
+        if (showIm) it.ipaths = sampleExplicit(it.fim, x0, x1, Math.ceil(W * 1.2), V.ky, it.jumps).map(p => { for (let i = 0; i < p.length; i += 2) { p[i] = sx(p[i]); p[i + 1] = CL(sy(p[i + 1])); } return p; });
       }
       else if (it.type === 'fy') it.paths = sampleExplicit(it.f, y0, y1, Math.ceil(H * 1.2), V.kx).map(p => { for (let i = 0; i < p.length; i += 2) { const u = p[i]; p[i] = CL(sx(p[i + 1])); p[i + 1] = sy(u); } return p; });
       else if (it.type === 'param' || it.type === 'polar') {

@@ -1789,6 +1789,8 @@ function evalCell(text, fnNames, evalVar) {
   } catch (e) { return NaN; }
 }
 
+const JUMP_FNS = new Set(['step', 'heaviside', 'rect', 'square', 'sawtooth']);
+function hasJumpFn(n, d = 0) { if (!n || typeof n !== 'object' || d > 30) return false; if (n.t === 'fn' && JUMP_FNS.has(n.n)) return true; if ((n.t === 'call' || n.t === 'fref') && DEFS[n.n] && hasJumpFn(DEFS[n.n].body, d + 1)) return true; return children(n).some(c => hasJumpFn(c, d + 1)); }
 const SIG_PARAMS = new Set(['t', 'n', 'k', 'omega', 'w', 's', 'tau']);
 const used = n => new Set([...freeVars(n).vars].filter(v => RESERVED.has(v)));
 const onlyUses = (n, allowed) => { for (const v of used(n)) if (!allowed.includes(v)) return false; return true; };
@@ -1806,6 +1808,7 @@ function classify(row, res, items, env) {
   const ALL = new Set(['x', 'y', 'r', 'theta']);
   const mkF = (node, vname) => { const f = compile(node); return u => { S[vname] = u; return f(S, []); }; };
   const pushFx = (type, f, op, extra = {}) => { const fs = splitList(f, [0.123, 1.234, -2.71]);
+    if (type === 'fx' && (hasJumpFn(res.kind === 'fndef' ? res.body : a) || (res.kind === 'fndef' && res.params.length === 1 && ['t', 'tau'].includes(res.params[0])))) extra = { ...extra, jumps: true };
     if (type === 'fx' && fs.length === 1) { for (const pr of [0.123, 1.234, -2.71, 0.5, 3.3]) { let v; try { v = f(pr); } catch (e) { } if (isC(v) && Math.abs(v.im) > 1e-9 * Math.max(1, Math.abs(v.re))) { extra = { ...extra, cplx: true }; break; } } } fs.forEach((g, i) => items.push({ ...base, type, f: g, op, sub: i, ...extra, ...(fs.length === 1 && type === 'fx' ? { fre: x => { const v = f(x); return isC(v) ? v.re : num(v) ? v : NaN; }, fim: x => { const v = f(x); return isC(v) ? v.im : num(v) ? 0 : NaN; } } : {}) })); res.graph = true; };
   if (res.kind === 'vardef') {
     const Rr = res.body, v = G[res.name];
