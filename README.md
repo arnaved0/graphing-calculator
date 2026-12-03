@@ -38,11 +38,11 @@ Everything lives in the **`brand/`** folder:
 {
   "name": "de5mos",        // header text and the small footer text
   "tabTitle": "de5mos",    // browser tab / desktop window title ("<graph name> | <tabTitle>")
-  "logo": "logo.svg"       // a file in brand/: .png, .svg, .jpg, .webp, .gif or .ico
+  "logo": "logo.svg"       // tab icon: a file in brand/ (.png, .svg, .jpg, .webp, .gif or .ico)
 }
 ```
 
-To use your own logo, drop the image into `brand/` (a square PNG of 64×64 or larger looks best) and put its file name in `"logo"`. It is used both in the header and as the browser tab icon. Then rebuild (`npm run build`) or just push to GitHub: the site and desktop apps rebuild automatically.
+To use your own logo, drop the image into `brand/` (a square PNG of 64×64 or larger looks best) and put its file name in `"logo"`. It is used as the browser tab icon. Then rebuild (`npm run build`) or just push to GitHub: the site and desktop apps rebuild automatically.
 
 ## Develop
 
