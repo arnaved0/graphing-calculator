@@ -1271,7 +1271,7 @@ $('#collapseBtn').onclick = () => { $('#panel').classList.add('collapsed'); $('#
 $('#expand').onclick = () => { $('#panel').classList.remove('collapsed'); $('#expand').hidden = true; };
 $('#wrench').onclick = () => { const s = $('#settings'); s.hidden = !s.hidden; if (!s.hidden) buildSettings(); };
 const titleEl = $('#title');
-titleEl.oninput = () => { state.title = titleEl.value; document.title = (titleEl.value || 'Untitled Graph') + ' | Graphing Calculator'; saveSoon(); };
+titleEl.oninput = () => { state.title = titleEl.value; document.title = (titleEl.value || 'Untitled Graph') + ' | de5mos'; saveSoon(); };
 titleEl.onkeydown = e => { if (e.key === 'Enter') titleEl.blur(); };
 $('#resizer').addEventListener('pointerdown', e => {
   e.preventDefault(); const x0 = e.clientX, w0 = $('#panel').offsetWidth;
