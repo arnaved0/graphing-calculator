@@ -347,6 +347,407 @@ def('vector', [1, 2], 'l', (a, b) => { if (b === undefined) { b = a; a = a insta
 def('transform', [1, 1], 'l', A => isM(A) && A.r === A.c && (A.r === 2 || A.r === 3) ? new Xform(A) : NaN);
 def('simplify expand factor', [1, 1], 'l', a => a);
 def('zeta', [1, 1], 's', s => { if (E.cas && E.cas.zeta) return E.cas.zeta(s); if (!(s > 1)) return NaN; let t = 0; for (let n = 1; n < 2e5; n++) t += Math.pow(n, -s); return t; });
+/* ======================= signals & systems ======================= */
+const TWO_PI = 2 * Math.PI;
+const perOf = x => { const p = x * A() / TWO_PI; return p - Math.floor(p); };
+def('step heaviside', [1, 1], 's', x => x >= 0 ? 1 : 0);
+def('rect', [1, 1], 's', x => { const a = Math.abs(x); return a < 0.5 ? 1 : a === 0.5 ? 0.5 : 0; });
+def('tri', [1, 1], 's', x => Math.max(0, 1 - Math.abs(x)));
+def('sinc', [1, 1], 's', x => x === 0 ? 1 : Math.sin(Math.PI * x) / (Math.PI * x));
+def('ramp', [1, 1], 's', x => x > 0 ? x : 0);
+def('square', [1, 2], 's', (x, d = 0.5) => perOf(x) < d ? 1 : -1);
+def('sawtooth', [1, 1], 's', x => 2 * perOf(x) - 1);
+def('triangle', [1, 1], 's', x => 2 / Math.PI * Math.asin(Math.max(-1, Math.min(1, Math.sin(x * A())))));
+def('cis', [1, 1], 'l', a => bc1g(v => num(v) ? C(Math.cos(v * A()), Math.sin(v * A())) : isC(v) ? cexp(cmul(I, cmul(v, A()))) : NaN, a));
+def('phasor', [1, 2], 'l', (a, ph) => bc1g(z => {
+  if (!sc(z)) return NaN;
+  if (ph !== undefined) { if (!num(ph)) return NaN; z = cmul(z, C(Math.cos(ph * A()), Math.sin(ph * A()))); }
+  const c = toC(z); return new Vec(new Pt(0, 0), new Pt(c.re, c.im));
+}, a));
+// in-place radix-2 FFT; sign −1 forward, +1 inverse (unscaled)
+function fftIP(re, im, sign) {
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) { let b = n >> 1; for (; j & b; b >>= 1) j ^= b; j ^= b; if (i < j) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; } }
+  for (let len = 2; len <= n; len <<= 1) {
+    const ang = sign * 2 * Math.PI / len, wr = Math.cos(ang), wi = Math.sin(ang), h = len >> 1;
+    for (let i = 0; i < n; i += len) {
+      let cr = 1, ci = 0;
+      for (let k = 0; k < h; k++) {
+        const a = i + k, b = a + h, xr = re[b] * cr - im[b] * ci, xi = re[b] * ci + im[b] * cr;
+        re[b] = re[a] - xr; im[b] = im[a] - xi; re[a] += xr; im[a] += xi;
+        const t = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = t;
+      }
+    }
+  }
+}
+function dftList(L, inv) {
+  const n = L.length; if (!n || n > 8192) return NaN;
+  const re = new Float64Array(n), im = new Float64Array(n);
+  for (let i = 0; i < n; i++) { const c = toC(sc(L[i]) ? L[i] : NaN); re[i] = c.re; im[i] = c.im; }
+  const s = inv ? 1 : -1, out = [];
+  if ((n & (n - 1)) === 0) { fftIP(re, im, s); for (let k = 0; k < n; k++) out.push(inv ? C(re[k] / n, im[k] / n) : C(re[k], im[k])); return out; }
+  for (let k = 0; k < n; k++) {
+    let ar = 0, ai = 0;
+    for (let m = 0; m < n; m++) { const t = s * 2 * Math.PI * ((k * m) % n) / n, c = Math.cos(t), sn = Math.sin(t); ar += re[m] * c - im[m] * sn; ai += re[m] * sn + im[m] * c; }
+    out.push(inv ? C(ar / n, ai / n) : C(ar, ai));
+  }
+  return out;
+}
+def('fft dft', [1, 1], 'l', L => isArr(L) ? dftList(L, false) : NaN);
+def('ifft idft', [1, 1], 'l', L => isArr(L) ? dftList(L, true) : NaN);
+
+// Transforms whose first argument(s) are a function: a user function's name (fourier(x, ω)) or an
+// expression in the transform variable (fourier(e^{-|t|}, ω)).
+const XF = { fourier: [0], ifourier: [0], laplace: [0], conv: [0, 1], bodemag: [0], bodephase: [0], nyquist: [0], polezero: [0], poles: [0], zeros: [0] };
+const XV = { fourier: ['t', 'x', 'tau'], ifourier: ['omega', 'w', 'x'], laplace: ['t', 'x', 'tau'], conv: ['t', 'x', 'tau'], bodemag: ['s', 'z'], bodephase: ['s', 'z'], nyquist: ['s', 'z'], polezero: ['s', 'z'], poles: ['s', 'z'], zeros: ['s', 'z'] };
+const XFH = Object.create(null);
+def('fourier ifourier laplace bodemag bodephase', [2, 2], 'x', () => NaN);
+def('conv', [3, 3], 'x', () => NaN);
+def('nyquist polezero poles zeros', [1, 1], 'x', () => NaN);
+class PZ { constructor(poles, zeros) { this.poles = poles; this.zeros = zeros; } }
+class NQ { constructor(f) { this.f = f; } }
+const xfVar = (n, i) => (n.bv && n.bv[i]) || XV[n.n][0];
+function fnArg(n, i, ctx) { // → (S, A) => (value => f(value))
+  const a = n.args[i];
+  if (a.t === 'fref') { const nm = a.n; return S => { const f = UF[nm]; return f ? (v => f(S, [v])) : (() => NaN); }; }
+  const [c2, idx] = bind(ctx, xfVar(n, i)), body = compile(a, c2);
+  return (S, A) => { const A2 = A ? A.slice() : []; return v => { A2[idx] = v; return body(S, A2); }; };
+}
+function argAst(n, i, ctx) { // the function's body as an AST in its own variable, plus a constant evaluator
+  const a = n.args[i];
+  if (a.t === 'fref') { const d = DEFS[a.n]; if (!d || d.params.length !== 1) return null; return { node: d.body, v: d.params[0], ev: () => node => compile(node)(S, []) }; }
+  return { node: a, v: xfVar(n, i), ev: (S2, A2) => node => compile(node, ctx)(S2, A2) };
+}
+const SIGP = [0.3183, 1.4142, -0.7071, 2.718, -3.1416];
+const sigOf = g => { let s = ''; for (const t of SIGP) { let v; try { v = g(t); } catch (e) { v = NaN; } s += (isC(v) ? v.re + ',' + v.im : v) + ';'; } return s; };
+const Cn = (re, im) => C(re, Math.abs(im) <= 1e-10 * Math.max(1e-3, Math.abs(re)) ? 0 : im);
+const cplxOf = v => isC(v) ? v : num(v) ? new Cx(v, 0) : new Cx(NaN, NaN);
+// Y(w) = Σ d·g(a + n d)·e^{sign·i·w·(a + n d)}, sampled on N points, zero-padded to P, evaluated by FFT
+function spectrum(g, a, d, N, P, sign) {
+  const re = new Float64Array(P), im = new Float64Array(P);
+  for (let n = 0; n < N; n++) { const c = cplxOf(g(a + n * d)); if (isFinite(c.re) && isFinite(c.im)) { re[n] = c.re; im[n] = c.im; } }
+  fftIP(re, im, sign);
+  const dw = 2 * Math.PI / (P * d), yr = new Float64Array(P), yi = new Float64Array(P);
+  for (let k = 0; k < P; k++) {
+    const kk = k < P / 2 ? k : k - P, w = kk * dw, j = kk + P / 2;
+    const cr = Math.cos(sign * w * a) * d, ci = Math.sin(sign * w * a) * d;
+    yr[j] = re[k] * cr - im[k] * ci; yi[j] = re[k] * ci + im[k] * cr;
+  }
+  return w => {
+    if (!num(w) || !isFinite(w)) return NaN;
+    const f = w / dw + P / 2, k = Math.floor(f); if (k < 0 || k >= P - 1) return 0;
+    const u = f - k; return Cn(yr[k] * (1 - u) + yr[k + 1] * u, yi[k] * (1 - u) + yi[k + 1] * u);
+  };
+}
+function cachedBy(build) { let key = null, val = null; return (g, ...rest) => { const k = sigOf(g); if (k !== key) { key = k; val = build(g, ...rest); } return val; }; }
+XFH.fourier = (n, ctx) => {
+  const g = fnArg(n, 0, ctx), w = compile(n.args[1], ctx), T = 32, N = 8192;
+  const get = cachedBy(f => spectrum(f, -T, 2 * T / N, N, 32768, -1));
+  return (S, A) => { const X = get(g(S, A)); return bc1g(v => num(v) ? X(v) : NaN, w(S, A)); };
+};
+XFH.ifourier = (n, ctx) => {
+  const g = fnArg(n, 0, ctx), t = compile(n.args[1], ctx), W = 256, N = 8192;
+  const get = cachedBy(f => { const s = spectrum(f, -W, 2 * W / N, N, 32768, 1); return v => cdiv(s(v), 2 * Math.PI); });
+  return (S, A) => { const x = get(g(S, A)); return bc1g(v => num(v) ? x(v) : NaN, t(S, A)); };
+};
+XFH.conv = (n, ctx) => {
+  const g1 = fnArg(n, 0, ctx), g2 = fnArg(n, 1, ctx), t = compile(n.args[2], ctx), T = 16, N = 4096, P = 8192, d = 2 * T / N;
+  let key = null, yr = null, yi = null;
+  return (S, A) => {
+    const f = g1(S, A), h = g2(S, A), k = sigOf(f) + '|' + sigOf(h);
+    if (k !== key) {
+      key = k; const ar = new Float64Array(P), ai = new Float64Array(P), br = new Float64Array(P), bi = new Float64Array(P);
+      for (let m = 0; m < N; m++) { const u = -T + m * d, p = cplxOf(f(u)), q = cplxOf(h(u)); if (isFinite(p.re) && isFinite(p.im)) { ar[m] = p.re; ai[m] = p.im; } if (isFinite(q.re) && isFinite(q.im)) { br[m] = q.re; bi[m] = q.im; } }
+      fftIP(ar, ai, -1); fftIP(br, bi, -1);
+      for (let m = 0; m < P; m++) { const r = ar[m] * br[m] - ai[m] * bi[m], i = ar[m] * bi[m] + ai[m] * br[m]; ar[m] = r; ai[m] = i; }
+      fftIP(ar, ai, 1); yr = ar.map(v => v * d / P); yi = ai.map(v => v * d / P);
+    }
+    return bc1g(v => { if (!num(v)) return NaN; const f2 = (v + 2 * T) / d, m = Math.floor(f2); if (m < 0 || m >= 2 * N - 2) return 0; const u = f2 - m; return Cn(yr[m] * (1 - u) + yr[m + 1] * u, yi[m] * (1 - u) + yi[m + 1] * u); }, t(S, A));
+  };
+};
+
+/* ---- Laplace transform: exact for sums of c·tᵏ·e^{λt}·u(t−τ) (covers polynomials, exponentials,
+   sin/cos/sinh/cosh, steps, ramps, rect, tri and time shifts), numeric otherwise ---- */
+const vIn = (n, v) => freeVars(n).vars.has(v);
+const ONE_T = { c: 1, k: 0, lam: 0, tau: 0 };
+const fnN = (nm, a) => ({ t: 'fn', n: nm, args: [a], paren: true });
+const plusN = (a, b) => ({ t: 'bin', op: '+', a, b }), minusN = (a, b) => ({ t: 'bin', op: '-', a, b }), timesN = (a, b) => ({ t: 'bin', op: '*', a, b });
+function lapMul(a, b) {
+  if (a.length * b.length > 600) return null;
+  const out = [];
+  for (const p of a) for (const q of b) out.push({ c: cmul(p.c, q.c), k: p.k + q.k, lam: cadd(p.lam, q.lam), tau: Math.max(p.tau, q.tau) });
+  return out;
+}
+function linOf(n, v, ev) { // n = α·v + β → [α, β]
+  const d = lapDec(n, v, ev); if (!d) return null;
+  let al = 0, be = 0;
+  for (const q of d) { if (q.tau || cabs(q.lam) > 0 || q.k > 1) return null; if (q.k === 1) al = cadd(al, q.c); else be = cadd(be, q.c); }
+  return [al, be];
+}
+function lapDec(n, v, ev, depth = 0) {
+  if (!n || depth > 80) return null;
+  const R = x => lapDec(x, v, ev, depth + 1), neg = L => L && L.map(q => ({ ...q, c: cmul(-1, q.c) }));
+  if (!vIn(n, v)) { const c = ev(n); return sc(c) && isFinite(cabs(c)) ? [{ ...ONE_T, c }] : null; }
+  switch (n.t) {
+    case 'var': return [{ ...ONE_T, k: 1 }];
+    case 'group': return R(n.a);
+    case 'neg': return neg(R(n.a));
+    case 'call': {
+      const d = DEFS[n.n]; if (!d || d.params.length !== n.args.length || n.primes || n.ord) return null;
+      return R(subst(d.body, new Map(d.params.map((p, i) => [p, { t: 'group', a: n.args[i] }]))));
+    }
+    case 'bin': {
+      if (n.op === '+' || n.op === '-') { const a = R(n.a), b = R(n.b); if (!a || !b) return null; return a.concat(n.op === '+' ? b : neg(b)); }
+      if (n.op === '*') { const a = R(n.a), b = a && R(n.b); return a && b ? lapMul(a, b) : null; }
+      if (n.op === '/') { if (vIn(n.b, v)) return null; const a = R(n.a), c = ev(n.b); return a && sc(c) ? a.map(q => ({ ...q, c: cdiv(q.c, c) })) : null; }
+      if (n.op === '^') {
+        if (!vIn(n.b, v)) {
+          const p = ev(n.b); if (!(num(p) && Number.isInteger(p) && p >= 0 && p <= 12)) return null;
+          const a = R(n.a); if (!a) return null; let r = [ONE_T]; for (let i = 0; i < p && r; i++) r = lapMul(r, a); return r;
+        }
+        if (vIn(n.a, v)) return null;
+        const base = ev(n.a), lin = linOf(n.b, v, ev); if (!lin || !num(base) || !(base > 0)) return null;
+        const lb = Math.log(base); return [{ ...ONE_T, c: cexp(cmul(lin[1], lb)), lam: cmul(lin[0], lb) }];
+      }
+      return null;
+    }
+    case 'fn': {
+      if (n.args.length !== 1) return null;
+      const a0 = n.args[0], nm = n.n;
+      if (nm === 'exp') { const lin = linOf(a0, v, ev); return lin && [{ ...ONE_T, c: cexp(lin[1]), lam: lin[0] }]; }
+      if (nm === 'sin' || nm === 'cos' || nm === 'sinh' || nm === 'cosh') {
+        const lin = linOf(a0, v, ev); if (!lin) return null;
+        let [al, be] = lin; const trig = nm === 'sin' || nm === 'cos';
+        if (trig) { al = cmul(al, cmul(I, E.ANG)); be = cmul(be, cmul(I, E.ANG)); }
+        const s = nm === 'sin' || nm === 'sinh' ? -1 : 1, k = trig && s < 0 ? cdiv(1, cmul(2, I)) : 0.5;
+        return [{ ...ONE_T, c: cmul(k, cexp(be)), lam: al }, { ...ONE_T, c: cmul(cmul(s, k), cexp(cmul(-1, be))), lam: cmul(-1, al) }];
+      }
+      if (nm === 'step' || nm === 'heaviside') {
+        const lin = linOf(a0, v, ev); if (!lin || !num(lin[0]) || !num(lin[1])) return null;
+        const [al, be] = lin;
+        if (al > 0) return [{ ...ONE_T, tau: Math.max(0, -be / al) }];
+        if (al === 0) return be >= 0 ? [ONE_T] : [];
+        const t0 = be / -al; return t0 <= 0 ? [] : [ONE_T, { ...ONE_T, c: -1, tau: t0 }];
+      }
+      if (nm === 'rect') return R(minusN(fnN('step', plusN(a0, N(0.5))), fnN('step', minusN(a0, N(0.5)))));
+      if (nm === 'ramp') return R(timesN({ t: 'group', a: a0 }, fnN('step', a0)));
+      if (nm === 'tri') return R(plusN(minusN(fnN('ramp', plusN(a0, N(1))), timesN(N(2), fnN('ramp', a0))), fnN('ramp', minusN(a0, N(1)))));
+      return null;
+    }
+  }
+  return null;
+}
+const binom = (n, k) => { let r = 1; for (let i = 1; i <= k; i++) r = r * (n - k + i) / i; return r; };
+const fact = n => { let r = 1; for (let i = 2; i <= n; i++) r *= i; return r; };
+// F(s) = Σ c·e^{−τs}/(s−λ)^{j+1}
+function lapTerms(terms) {
+  const out = [];
+  const add = (tau, j, lam, c) => { const q = out.find(o => Math.abs(o.tau - tau) < 1e-12 && o.j === j && cabs(csub2(o.lam, lam)) < 1e-12); if (q) q.c = cadd(q.c, c); else out.push({ tau, j, lam, c }); };
+  for (const q of terms) {
+    if (!q.tau) { add(0, q.k, q.lam, cmul(q.c, fact(q.k))); continue; }
+    const base = cmul(q.c, cexp(cmul(q.lam, q.tau)));
+    for (let j = 0; j <= q.k; j++) add(q.tau, j, q.lam, cmul(base, binom(q.k, j) * Math.pow(q.tau, q.k - j) * fact(j)));
+  }
+  return out.filter(o => cabs(o.c) > 1e-13);
+}
+const csub2 = (a, b) => cadd(a, cmul(-1, b));
+const cpowi = (z, k) => { let r = 1; for (let i = 0; i < k; i++) r = cmul(r, z); return r; };
+// polynomials: arrays of complex coefficients, ascending powers
+const pTrim = p => { const m = Math.max(1e-300, ...p.map(cabs)); let n = p.length; while (n > 1 && cabs(p[n - 1]) <= 1e-12 * m) n--; return p.slice(0, n); };
+const pAdd = (a, b) => { const r = []; for (let i = 0; i < Math.max(a.length, b.length); i++) r.push(cadd(a[i] ?? 0, b[i] ?? 0)); return r; };
+const pMul = (a, b) => { const r = new Array(a.length + b.length - 1).fill(0); for (let i = 0; i < a.length; i++) for (let j = 0; j < b.length; j++) r[i + j] = cadd(r[i + j], cmul(a[i], b[j])); return r; };
+const pScale = (a, c) => a.map(x => cmul(x, c));
+function pRoots(p) { // Durand–Kerner
+  p = pTrim(p); const n = p.length - 1; if (n < 1) return [];
+  if (n > 40) return [];
+  const lead = toC(p[n]), q = p.map(x => cdiv(x, lead));
+  const ev = z => { let r = 1; for (let i = n - 1; i >= 0; i--) r = cadd(cmul(r, z), q[i]); return r; };
+  let z = []; const R0 = 1 + Math.max(...q.slice(0, n).map(cabs));
+  for (let i = 0; i < n; i++) z.push(C(R0 * 0.9 * Math.cos(2 * Math.PI * i / n + 0.4), R0 * 0.9 * Math.sin(2 * Math.PI * i / n + 0.4)));
+  for (let it = 0; it < 800; it++) {
+    let mv = 0;
+    z = z.map((zi, i) => { let d = 1; for (let j = 0; j < n; j++) if (j !== i) d = cmul(d, csub2(zi, z[j])); const dz = cdiv(ev(zi), d); mv = Math.max(mv, cabs(dz)); return csub2(zi, dz); });
+    if (mv < 1e-14) break;
+  }
+  return z.map(r => { const c = toC(r); const sc0 = Math.max(1, cabs(r)); return C(Math.abs(c.re) < 1e-9 * sc0 ? 0 : c.re, Math.abs(c.im) < 1e-7 * sc0 ? 0 : c.im); });
+}
+// rational form P/Q of an s-domain expression (delays e^{−τs} are kept aside in `delay`)
+function ratOf(n, v, ev, depth = 0) {
+  if (!n || depth > 80) return null;
+  const R = x => ratOf(x, v, ev, depth + 1);
+  if (!vIn(n, v)) { const c = ev(n); return sc(c) && isFinite(cabs(c)) ? { P: [c], Q: [1], delay: 0 } : null; }
+  switch (n.t) {
+    case 'var': return { P: [0, 1], Q: [1], delay: 0 };
+    case 'group': return R(n.a);
+    case 'neg': { const a = R(n.a); return a && { ...a, P: pScale(a.P, -1) }; }
+    case 'call': {
+      const d = DEFS[n.n]; if (!d || d.params.length !== n.args.length || n.primes || n.ord) return null;
+      return R(subst(d.body, new Map(d.params.map((p, i) => [p, { t: 'group', a: n.args[i] }]))));
+    }
+    case 'bin': {
+      const a = R(n.a), b = a && R(n.b); if (!a || !b) return null;
+      if (n.op === '+' || n.op === '-') { if (Math.abs(a.delay - b.delay) > 1e-12) return null; const bp = n.op === '-' ? pScale(b.P, -1) : b.P; return { P: pTrim(pAdd(pMul(a.P, b.Q), pMul(bp, a.Q))), Q: pTrim(pMul(a.Q, b.Q)), delay: a.delay }; }
+      if (n.op === '*') return { P: pMul(a.P, b.P), Q: pMul(a.Q, b.Q), delay: a.delay + b.delay };
+      if (n.op === '/') return { P: pMul(a.P, b.Q), Q: pMul(a.Q, b.P), delay: a.delay - b.delay };
+      if (n.op === '^') {
+        if (vIn(n.b, v)) { if (vIn(n.a, v) || !(n.a.t === 'var' && n.a.n === 'e')) return null; const lin = linOf(n.b, v, ev); if (!lin || !num(lin[0])) return null; return { P: [cexp(lin[1])], Q: [1], delay: -lin[0] }; }
+        if (b.P.length !== 1 || b.Q.length !== 1) return null;
+        const p = cdiv(b.P[0], b.Q[0]); if (!(num(p) && Number.isInteger(p) && Math.abs(p) <= 16)) return null;
+        let P = [1], Q = [1]; for (let i = 0; i < Math.abs(p); i++) { P = pMul(P, a.P); Q = pMul(Q, a.Q); }
+        return p >= 0 ? { P, Q, delay: a.delay * p } : { P: Q, Q: P, delay: a.delay * p };
+      }
+      return null;
+    }
+    case 'fn': {
+      if (n.n === 'exp' && n.args.length === 1) { const lin = linOf(n.args[0], v, ev); if (!lin || !num(lin[0])) return null; return { P: [cexp(lin[1])], Q: [1], delay: -lin[0] }; }
+      if (n.n === 'laplace' && n.args[1].t === 'var' && n.args[1].n === v) {
+        const info = argAst(n, 0, mkCtx()); if (!info) return null;
+        const terms = lapDec(info.node, info.v, n.args[0].t === 'fref' ? info.ev() : info.ev(S, [])); if (!terms) return null;
+        const F = lapTerms(terms); if (!F.length) return { P: [0], Q: [1], delay: 0 };
+        if (F.some(o => Math.abs(o.tau - F[0].tau) > 1e-12)) return null;
+        const r = groupRational(F); return { ...r, delay: F[0].tau };
+      }
+      return null;
+    }
+  }
+  return null;
+}
+function groupRational(F) { // Σ c/(s−λ)^{j+1} → P/Q
+  const poles = []; for (const o of F) { const p = poles.find(q => cabs(csub2(q.lam, o.lam)) < 1e-12); if (p) p.m = Math.max(p.m, o.j + 1); else poles.push({ lam: o.lam, m: o.j + 1 }); }
+  let Q = [1]; for (const p of poles) for (let i = 0; i < p.m; i++) Q = pMul(Q, [cmul(-1, p.lam), 1]);
+  let P = [0];
+  for (const o of F) {
+    let part = [o.c];
+    for (const p of poles) { const k = p.m - (cabs(csub2(p.lam, o.lam)) < 1e-12 ? o.j + 1 : 0); for (let i = 0; i < k; i++) part = pMul(part, [cmul(-1, p.lam), 1]); }
+    P = pAdd(P, part);
+  }
+  return { P: pTrim(P), Q: pTrim(Q) };
+}
+// latex helpers
+function numTex(x) {
+  if (!isFinite(x)) return '\\infty';
+  const a = Math.abs(x), r = Math.round(a);
+  let s = Math.abs(a - r) < 1e-9 * Math.max(1, a) ? String(r) : (E.cas && E.cas.exactNumber ? E.cas.exactNumber(a) : null);
+  if (!s || s.length > 28) s = String(+a.toPrecision(6));
+  return (x < 0 ? '-' : '') + s;
+}
+function cTex(z) {
+  const c = toC(z), re = Math.abs(c.re) < 1e-10 ? 0 : c.re, im = Math.abs(c.im) < 1e-10 ? 0 : c.im;
+  if (!im) return numTex(re);
+  const it = Math.abs(im) === 1 ? 'j' : numTex(Math.abs(im)) + 'j';
+  return re ? `${numTex(re)}${im < 0 ? '-' : '+'}${it}` : `${im < 0 ? '-' : ''}${it}`;
+}
+function polyTex(p, v) {
+  p = pTrim(p); const real = p.every(c => Math.abs(toC(c).im) < 1e-9 * Math.max(1, cabs(c)));
+  let s = '';
+  for (let d = p.length - 1; d >= 0; d--) {
+    const c = p[d]; if (cabs(c) < 1e-11) continue;
+    const pw = d === 0 ? '' : d === 1 ? v : `${v}^{${d}}`;
+    if (real) {
+      const x = toC(c).re, a = Math.abs(x);
+      const co = d && Math.abs(a - 1) < 1e-12 ? '' : numTex(a);
+      s += (x < 0 ? '-' : s ? '+' : '') + co + pw;
+    } else s += (s ? '+' : '') + `\\left(${cTex(c)}\\right)` + pw;
+  }
+  return s || '0';
+}
+function ratTex(P, Q, v) {
+  P = pTrim(P); Q = pTrim(Q);
+  const lq = toC(Q[Q.length - 1]); if (cabs(lq) > 0) { P = P.map(c => cdiv(c, lq)); Q = Q.map(c => cdiv(c, lq)); }
+  const pt = polyTex(P, v);
+  if (Q.length === 1) return pt;
+  return `\\frac{${pt}}{${polyTex(Q, v)}}`;
+}
+function lapModel(info, S2, A2, f) {
+  let terms = null;
+  try { terms = lapDec(info.node, info.v, info.ev(S2, A2)); } catch (e) { terms = null; }
+  if (terms) {
+    const F = lapTerms(terms);
+    const ev = s => { if (!sc(s)) return NaN; let r = 0; for (const o of F) { let t = cdiv(o.c, cpowi(csub2(s, o.lam), o.j + 1)); if (o.tau) t = cmul(t, cexp(cmul(-o.tau, s))); r = cadd(r, t); } return r; };
+    const taus = [...new Set(F.map(o => o.tau))].sort((a, b) => a - b);
+    let tex = '';
+    for (const tau of taus) {
+      const g = F.filter(o => o.tau === tau), { P, Q } = groupRational(g);
+      let part = ratTex(P, Q, 's'), negp = false;
+      if (part.startsWith('-') && !part.startsWith('-\\frac') && !/[+-]/.test(part.slice(1))) { negp = true; part = part.slice(1); }
+      else if (part.startsWith('\\frac{-') && !/[+-]/.test(part.slice(7, part.indexOf('}{')))) { negp = true; part = '\\frac{' + part.slice(7); }
+      if (tau) { const e = `e^{-${numTex(tau)}s}`; part = part === '1' ? e : part.startsWith('\\frac{1}{') ? '\\frac{' + e + '}{' + part.slice(9) : part + e; }
+      tex += (negp ? '-' : tex ? '+' : '') + part;
+    }
+    return { ev, tex: tex || '0', terms: F };
+  }
+  // numeric: composite Simpson on [0, 40]
+  const M = 1200, h = 40 / M, w = new Float64Array(M + 1), fr = new Float64Array(M + 1), fi = new Float64Array(M + 1);
+  for (let k = 0; k <= M; k++) { const c = cplxOf(f(k * h)); fr[k] = isFinite(c.re) ? c.re : 0; fi[k] = isFinite(c.im) ? c.im : 0; w[k] = (k === 0 || k === M ? 1 : k % 2 ? 4 : 2) * h / 3; }
+  const ev = s => {
+    if (!sc(s)) return NaN; const z = toC(s);
+    const m = Math.exp(-z.re * h), sr = m * Math.cos(-z.im * h), si = m * Math.sin(-z.im * h);
+    let er = 1, ei = 0, ar = 0, ai = 0;
+    for (let k = 0; k <= M; k++) { const wr = w[k] * er, wi = w[k] * ei; ar += fr[k] * wr - fi[k] * wi; ai += fr[k] * wi + fi[k] * wr; const t = er * sr - ei * si; ei = er * si + ei * sr; er = t; }
+    return C(ar, ai);
+  };
+  return { ev, tex: null, terms: null };
+}
+XFH.laplace = (n, ctx) => {
+  const g = fnArg(n, 0, ctx), sv = compile(n.args[1], ctx), info = argAst(n, 0, ctx);
+  let key = null, model = null;
+  return (S2, A2) => {
+    const f = g(S2, A2), k = sigOf(f);
+    if (k !== key || !model) { key = k; model = info ? lapModel(info, S2, A2, f) : lapModel({ node: null, ev: () => null }, S2, A2, f); }
+    return bc1g(model.ev, sv(S2, A2));
+  };
+};
+E.laplaceTex = (node, params) => { // latex of F(s) for a row whose expression is laplace(f, s)
+  if (!node || node.t !== 'fn' || node.n !== 'laplace') return null;
+  const ctx = mkCtx(); (params || []).forEach((p, i) => ctx.P.set(p, i)); ctx.n = (params || []).length;
+  const A2 = (params || []).map(() => NaN), info = argAst(node, 0, ctx); if (!info) return null;
+  const f = fnArg(node, 0, ctx)(S, A2), m = lapModel(info, S, A2, f);
+  return m.tex;
+};
+// s-domain systems
+function sysModel(n, ctx) { // → (S, A) => { H(s), rat|null }
+  const g = fnArg(n, 0, ctx), info = argAst(n, 0, ctx);
+  let key = null, rat = null;
+  return (S2, A2) => {
+    const f = g(S2, A2), k = sigOf(z => f(C(0.1 * z, z)));
+    if (k !== key) {
+      key = k; rat = null;
+      try {
+        const r = info && ratOf(info.node, info.v, n.args[0].t === 'fref' ? info.ev() : info.ev(S2, A2));
+        if (r) {
+          const P = pTrim(r.P), Q = pTrim(r.Q); let zs = pRoots(P), ps = pRoots(Q);
+          // cancel common roots
+          const keepZ = [];
+          for (const z of zs) { const i = ps.findIndex(p => cabs(csub2(p, z)) < 1e-6 * Math.max(1, cabs(z))); if (i >= 0) ps.splice(i, 1); else keepZ.push(z); }
+          const K = cdiv(P[P.length - 1], Q[Q.length - 1]);
+          rat = { zeros: keepZ, poles: ps, K, delay: r.delay };
+        }
+      } catch (e) { rat = null; }
+    }
+    return { H: f, rat };
+  };
+}
+const ang = (w, r) => { const c = toC(r); return c.re < 0 ? Math.atan((w - c.im) / -c.re) : c.re > 0 ? Math.PI - Math.atan((w - c.im) / c.re) : (w >= c.im ? Math.PI / 2 : -Math.PI / 2); };
+XFH.bodemag = (n, ctx) => {
+  const m = sysModel(n, ctx), w = compile(n.args[1], ctx);
+  return (S2, A2) => { const { H } = m(S2, A2); return bc1g(x => num(x) ? 20 * Math.log10(cabs(H(C(0, x)))) : NaN, w(S2, A2)); };
+};
+XFH.bodephase = (n, ctx) => {
+  const m = sysModel(n, ctx), w = compile(n.args[1], ctx);
+  return (S2, A2) => {
+    const { H, rat } = m(S2, A2);
+    return bc1g(x => {
+      if (!num(x)) return NaN;
+      if (rat) { let p = carg(rat.K) - rat.delay * x; for (const z of rat.zeros) p += ang(x, z); for (const q of rat.poles) p -= ang(x, q); return p * 180 / Math.PI; }
+      return carg(H(C(0, x))) * 180 / Math.PI;
+    }, w(S2, A2));
+  };
+};
+XFH.nyquist = (n, ctx) => { const m = sysModel(n, ctx); return (S2, A2) => { const { H } = m(S2, A2); return new NQ(w => H(C(0, w))); }; };
+XFH.polezero = (n, ctx) => { const m = sysModel(n, ctx); return (S2, A2) => { const { rat } = m(S2, A2); return rat ? new PZ(rat.poles, rat.zeros) : NaN; }; };
+XFH.poles = (n, ctx) => { const m = sysModel(n, ctx); return (S2, A2) => { const { rat } = m(S2, A2); return rat ? rat.poles.slice() : NaN; }; };
+XFH.zeros = (n, ctx) => { const m = sysModel(n, ctx); return (S2, A2) => { const { rat } = m(S2, A2); return rat ? rat.zeros.slice() : NaN; }; };
+E.PZ = PZ; E.NQ = NQ;
 const INVERSE = { sin: 'arcsin', cos: 'arccos', tan: 'arctan', sec: 'arcsec', csc: 'arccsc', cot: 'arccot', sinh: 'arcsinh', cosh: 'arccosh', tanh: 'arctanh', sech: 'arcsech', csch: 'arccsch', coth: 'arccoth' };
 const FN_NAMES = Object.keys(FN).filter(n => n !== 'logbase' && n !== 'factorial' && n !== 'gamma');
 E.FN_NAMES = FN_NAMES;
@@ -614,6 +1015,15 @@ function parseTokens(T, userFns) {
       if (!f) throw new PErr(`'${n}' is not a function`);
       if (A.length < f.ar[0] || A.length > f.ar[1]) throw new PErr(f.ar[0] === f.ar[1] ? `'${n}' needs ${f.ar[0]} argument${f.ar[0] > 1 ? 's' : ''}` : `Wrong number of arguments for '${n}'`);
       if (t.base) { if (n !== 'log') throw new PErr('Only log takes a base'); return wrapPow({ t: 'fn', n: 'logbase', args: [A[0], sub(t.base)], paren }, pow); }
+      if (XF[n]) {
+        const bv = [];
+        A = A.map((a, i) => {
+          if (!XF[n].includes(i)) return a;
+          if (a.t === 'var' && userFns.has(a.n)) return { t: 'fref', n: a.n };
+          const fv = freeVars(a).vars; bv[i] = XV[n].find(c => fv.has(c)) || XV[n][0]; return a;
+        });
+        return wrapPow({ t: 'fn', n, args: A, paren, bv }, pow);
+      }
       return wrapPow({ t: 'fn', n, args: A, paren }, pow);
     }
     // identifier
@@ -627,6 +1037,9 @@ function parseTokens(T, userFns) {
       p = save;
     }
     if (userFns.has(t.v) && isOp('(')) { next(); return { t: 'call', n: t.v, args: args(), primes: t.primes || 0 }; }
+    if (t.v === 'u' && userFns.stepU && !t.primes && isOp('(')) {
+      const save = p; next(); const A = args();
+      if (userFns.stepU === 3 && !(A.length === 1 && ['t', 'n', 'k', 'tau'].some(c => freeVars(A[0]).vars.has(c)) && !freeVars(A[0]).vars.has('v'))) { p = save; return { t: 'var', n: 'u' }; } if (A.length !== 1) throw new PErr('u(t) is the unit step: it takes 1 argument'); return { t: 'fn', n: 'step', args: A, paren: true }; }
     if (t.primes) throw new PErr(`'${t.v}' isn’t a function, so it can’t have a prime`);
     return { t: 'var', n: t.v };
   }
@@ -658,6 +1071,11 @@ function freeVars(n, bound = new Set(), out = { vars: new Set(), calls: new Set(
   if (!n) return out;
   if (n.t === 'var') { if (!bound.has(n.n)) out.vars.add(n.n); return out; }
   if (n.t === 'call') { out.calls.add(n.n); }
+  if (n.t === 'fref') { out.calls.add(n.n); return out; }
+  if (n.t === 'fn' && XF[n.n]) {
+    n.args.forEach((a, i) => { if (XF[n.n].includes(i) && a.t !== 'fref') { const b2 = new Set(bound); b2.add(xfVar(n, i)); freeVars(a, b2, out); } else freeVars(a, bound, out); });
+    return out;
+  }
   if ((n.t === 'sum' || n.t === 'integral') && n.lo !== null) {
     freeVars(n.lo, bound, out); freeVars(n.hi, bound, out);
     const b2 = new Set(bound); b2.add(n.v); freeVars(n.body, b2, out); return out;
@@ -832,6 +1250,7 @@ function compile(n, ctx = mkCtx()) {
         case 'rho': if (E.mode === '3d') return S => S.rho; break; case 'phi': if (E.mode === '3d') return S => S.phi; break;
         case 'z': return S => { const v = G.z; return v !== undefined ? v : S.z; };
         case 'i': return () => { const v = G.i; return v !== undefined ? v : E.complex ? I : NaN; };
+        case 'j': if (CONSTS.has('j')) return () => I; break;
         case 'pi': return () => Math.PI; case 'e': return () => Math.E; case 'tau': return () => 2 * Math.PI;
       }
       return () => { const v = G[nm]; return v === undefined ? NaN : v; };
@@ -854,7 +1273,9 @@ function compile(n, ctx = mkCtx()) {
       }
       break;
     }
+    case 'fref': throw new PErr(`Use ${n.n}(…) with an argument here`);
     case 'fn': {
+      if (XFH[n.n]) return XFH[n.n](n, ctx);
       const F = FN[n.n], as = n.args.map(c => compile(c, ctx));
       if (F.kind === 's') {
         const f = F.f, cf = CF[n.n];
@@ -1130,6 +1551,8 @@ function analyze(rows, opts = {}) {
   if (E.mode === '3d') ['z', 'u', 'v', 'rho', 'phi'].forEach(v => RESERVED.add(v));
   else if (E.complex && !userZ) RESERVED.add('z');
   CONSTS.delete('i'); if (E.complex) CONSTS.add('i');
+  const userJ = rows.some(r => r.type === 'expr' && /^\s*j\s*=/.test(r.latex || ''));
+  CONSTS.delete('j'); if (E.complex && !userJ) CONSTS.add('j');
   for (const k in G) delete G[k];
   for (const k in UF) delete UF[k];
   DEFS = Object.create(null);
@@ -1152,10 +1575,12 @@ function analyze(rows, opts = {}) {
       if (T.length > 3 && T[0].type === 'id' && T[1].type === 'op' && T[1].v === '(') {
         let k = 2, ok = true;
         for (;;) { if (!(T[k] && T[k].type === 'id' && !T[k].primes)) { ok = false; break; } k++; if (T[k] && T[k].type === 'op' && T[k].v === ',') { k++; continue; } break; }
-        if (ok && T[k] && T[k].v === ')' && T[k + 1] && T[k + 1].type === 'op' && T[k + 1].v === '=' && !RESERVED.has(T[0].v) && !CONSTS.has(T[0].v) && !T[0].primes) fnNames.add(T[0].v);
+        const sigName = (T[0].v === 'x' || T[0].v === 'y') && k === 3 && SIG_PARAMS.has(T[2].v); // x(t), y(n): signals
+        if (ok && T[k] && T[k].v === ')' && T[k + 1] && T[k + 1].type === 'op' && T[k + 1].v === '=' && (!RESERVED.has(T[0].v) || sigName) && !CONSTS.has(T[0].v) && !T[0].primes) fnNames.add(T[0].v);
       }
     } catch (e) { res.error = e.message; }
   }
+  fnNames.stepU = (E.mode === '2d' ? 2 : 3) * (!fnNames.has('u') && !rows.some(r => r.type === 'expr' && /^\s*u\s*=/.test(r.latex || '')));
   // ---------- parse ----------
   for (const row of exprRows) { const res = R(row.id); if (res.error || res.empty) continue; try { res.ast = liftLim(parseTokens(res.tokens, fnNames)); if (!res.ast) res.empty = true; } catch (e) { res.error = e.message; } }
   for (const row of rows) if (row.type === 'table') {
@@ -1177,7 +1602,7 @@ function analyze(rows, opts = {}) {
         if (fnDefs.has(L.n) || varDefs.has(L.n)) dup.add(L.n); else fnDefs.set(L.n, row.id);
       } else if (L.t === 'var' && !RESERVED.has(L.n)) {
         if (CONSTS.has(L.n)) { res.error = `'${L.n === 'pi' ? 'π' : L.n}' is a built-in constant`; continue; }
-        if (FN[L.n]) { res.error = `'${L.n}' is a built-in function`; continue; }
+        if (FN[L.n] && !GREEK.includes(L.n)) { res.error = `'${L.n}' is a built-in function`; continue; }
         res.kind = 'vardef'; res.name = L.n; res.body = Rr; addVar(L.n, { kind: 'expr', id: row.id, body: Rr });
       }
     }
@@ -1296,8 +1721,6 @@ function analyze(rows, opts = {}) {
       if (isArr(G[L.n])) res.reg.r = res.params.length === 2 ? corr(G[lists[0]], G[L.n]) : undefined;
     }
   }
-  for (const n of varDefs.keys()) evalVar(n);
-  for (const row of exprRows) { const res = R(row.id); if (res.kind === 'reg' && !res.done && !res.error) runRegression(res); }
   // ---------- compile user functions ----------
   for (const [name, id] of fnDefs) {
     const res = R(id);
@@ -1315,6 +1738,8 @@ function analyze(rows, opts = {}) {
     const [name, pr] = k.split('|'); if (!fnDefs.has(name)) continue;
     try { UF[name + "'".repeat(+pr)] = mkUF(derivBody(name, +pr), DEFS[name].params); } catch (e) { }
   }
+  for (const n of varDefs.keys()) evalVar(n);
+  for (const row of exprRows) { const res = R(row.id); if (res.kind === 'reg' && !res.done && !res.error) runRegression(res); }
   // ---------- classify ----------
   for (const row of exprRows) {
     const res = R(row.id);
@@ -1323,6 +1748,7 @@ function analyze(rows, opts = {}) {
     catch (e) { res.error = e instanceof PErr ? e.message : String(e.message || e); }
     if (!res.error && E.cas) {
       try { const sy = symbolicOf(res, varDefs); if (sy) res.sym = sy; } catch (e) { }
+      try { const node = rowExpr(res), lt = node && node.t === 'fn' && node.n === 'laplace' && E.laplaceTex(node, res.kind === 'fndef' ? res.params : []); if (lt && res.kind === 'fndef') res.sym = lt; else if (lt && node.args[1].t === 'var' && node.args[1].n === 's') res.sym = lt; } catch (e) { }
       try { if (typeof res.value === 'number' && isFinite(res.value) && !res.slider) { res.exact = exactOf(res, varDefs, res.value); res.frac = E.cas.fraction(res.value); } } catch (e) { }
       try {
         if (isC(res.value) && isFinite(res.value.re) && isFinite(res.value.im)) {
@@ -1334,6 +1760,9 @@ function analyze(rows, opts = {}) {
           }
         }
       } catch (e) { }
+    }
+    if (res.error && res.missing && res.missing.length === 1 && res.missing[0] === 's') {
+      try { const node = rowExpr(res), lt = node && node.t === 'fn' && node.n === 'laplace' && node.args[1].t === 'var' && node.args[1].n === 's' && E.laplaceTex(node, []); if (lt) { res.sym = lt; delete res.error; delete res.missing; } } catch (e) { }
     }
     // CAS: undefined variables give an algebraic answer instead of an error (sliders are still offered)
     if (res.error && res.missing && res.missing.length && E.cas && res.ast && res.kind !== 'reg' && res.kind !== 'fndef' && res.kind !== 'vardef' && !(res.ast.t === 'cmp') && res.ast.t !== 'tuple') {
@@ -1360,21 +1789,24 @@ function evalCell(text, fnNames, evalVar) {
   } catch (e) { return NaN; }
 }
 
+const SIG_PARAMS = new Set(['t', 'n', 'k', 'omega', 'w', 's', 'tau']);
 const used = n => new Set([...freeVars(n).vars].filter(v => RESERVED.has(v)));
 const onlyUses = (n, allowed) => { for (const v of used(n)) if (!allowed.includes(v)) return false; return true; };
 function splitList(f, probes) { // f returns value; returns array of scalar functions
   let len = 0;
   for (const pr of probes) { try { const v = f(pr); if (isArr(v)) len = Math.max(len, v.length); } catch (e) { } }
-  if (!len) return [x => { const v = f(x); return typeof v === 'number' ? v : NaN; }];
+  const re = v => typeof v === 'number' ? v : (isC(v) && Math.abs(v.im) <= 1e-9 * Math.max(1, Math.abs(v.re))) ? v.re : NaN;
+  if (!len) return [x => re(f(x))];
   const out = [];
-  for (let i = 0; i < Math.min(len, 100); i++) out.push(x => { const v = f(x); return isArr(v) ? (num(v[i]) ? v[i] : NaN) : (num(v) ? v : NaN); });
+  for (let i = 0; i < Math.min(len, 100); i++) out.push(x => { const v = f(x); return isArr(v) ? re(v[i]) : re(v); });
   return out;
 }
 function classify(row, res, items, env) {
   const a = res.ast, base = { row, id: row.id };
   const ALL = new Set(['x', 'y', 'r', 'theta']);
   const mkF = (node, vname) => { const f = compile(node); return u => { S[vname] = u; return f(S, []); }; };
-  const pushFx = (type, f, op, extra = {}) => { const fs = splitList(f, [0.123, 1.234, -2.71]); fs.forEach((g, i) => items.push({ ...base, type, f: g, op, sub: i, ...extra, ...(fs.length === 1 && type === 'fx' ? { fre: x => { const v = f(x); return isC(v) ? v.re : num(v) ? v : NaN; }, fim: x => { const v = f(x); return isC(v) ? v.im : num(v) ? 0 : NaN; } } : {}) })); res.graph = true; };
+  const pushFx = (type, f, op, extra = {}) => { const fs = splitList(f, [0.123, 1.234, -2.71]);
+    if (type === 'fx' && fs.length === 1) { for (const pr of [0.123, 1.234, -2.71, 0.5, 3.3]) { let v; try { v = f(pr); } catch (e) { } if (isC(v) && Math.abs(v.im) > 1e-9 * Math.max(1, Math.abs(v.re))) { extra = { ...extra, cplx: true }; break; } } } fs.forEach((g, i) => items.push({ ...base, type, f: g, op, sub: i, ...extra, ...(fs.length === 1 && type === 'fx' ? { fre: x => { const v = f(x); return isC(v) ? v.re : num(v) ? v : NaN; }, fim: x => { const v = f(x); return isC(v) ? v.im : num(v) ? 0 : NaN; } } : {}) })); res.graph = true; };
   if (res.kind === 'vardef') {
     const Rr = res.body, v = G[res.name];
     if (isNumLit(Rr) && typeof v === 'number') { res.slider = { name: res.name, value: numLitVal(Rr), lit: Rr.t === 'num' ? Rr.s : '-' + Rr.a.s }; return; }
@@ -1385,8 +1817,9 @@ function classify(row, res, items, env) {
   }
   if (res.kind === 'fndef') {
     const f = UF[res.name]; if (!f) return; const p = res.params;
-    if (p.length === 1 && p[0] === 'z' && E.complex) { items.push({ ...base, type: 'domain', f: (re, im) => f(S, [C(re, im)]) }); res.graph = true; res.complexFn = true; }
-    else if (p.length === 1 && p[0] === 'x') pushFx('fx', x => f(S, [x]), '=');
+    if (p.length === 1 && (p[0] === 'z' || p[0] === 's') && E.complex) { items.push({ ...base, type: 'domain', f: (re, im) => f(S, [C(re, im)]) }); res.graph = true; res.complexFn = true; }
+    else if (p.length === 1 && ['x', 't', 'omega', 'w', 'tau'].includes(p[0])) { pushFx('fx', x => f(S, [x]), '='); if (p[0] !== 'x') res.sigVar = p[0]; }
+    else if (p.length === 1 && (p[0] === 'n' || p[0] === 'k')) { items.push({ ...base, type: 'stem', f: n => { const v = f(S, [n]); return num(v) ? v : isC(v) && Math.abs(v.im) < 1e-9 * Math.max(1, Math.abs(v.re)) ? v.re : NaN; } }); res.graph = true; res.sigVar = p[0]; }
     else if (p.length === 1 && p[0] === 'y') pushFx('fy', y => f(S, [y]), '=');
     return;
   }
@@ -1435,7 +1868,7 @@ function classify(row, res, items, env) {
   if (used(a).has('x')) return pushFx('fx', mkF(a, 'x'), '=');
   S.x = S.y = NaN;
   const v = compile(a)(S, []);
-  if (special2D(res, base, items, v)) { res.value = v; return; }
+  if (special2D(res, base, items, v)) { if (!(v instanceof PZ || v instanceof NQ)) res.value = v; return; }
   if (v instanceof Pt || (isArr(v) && v.length && v[0] instanceof Pt)) { pushPoints(res, base, items, v, a); return; }
   if (v instanceof Poly || (isArr(v) && v.length && v[0] instanceof Poly)) { items.push({ ...base, type: 'poly', polys: isArr(v) ? v : [v] }); res.graph = true; return; }
   if (v instanceof Dist) { const d = v; items.push({ ...base, type: 'fx', op: '=', f: x => distPdf(d, d.kind === 'binomial' || d.kind === 'poisson' ? Math.round(x) : x), sub: 0 }); res.graph = true; return; }
@@ -1446,6 +1879,12 @@ function special2D(res, base, items, v) {
   if (L.length && L.every(isC)) { items.push({ ...base, type: 'points', pts: L.map(c => new Pt(c.re, c.im)) }); res.graph = true; res.point = true; res.value = v; return true; }
   if (L.length && L.every(x => x instanceof Vec)) { items.push({ ...base, type: 'vectors', vecs: L }); res.graph = true; res.vector = true; return true; }
   if (v instanceof Xform) { items.push({ ...base, type: 'xform', m: v.m }); res.graph = true; return true; }
+  if (v instanceof PZ) {
+    items.push({ ...base, type: 'pz', poles: v.poles.map(toC), zeros: v.zeros.map(toC) }); res.graph = true;
+    const L = a => a.length ? a.map(cTex).join(',\\ ') : '\\text{none}';
+    res.sym = `\\text{poles: }${L(v.poles)}\\quad\\text{zeros: }${L(v.zeros)}`; res.symNoEq = true; return true;
+  }
+  if (v instanceof NQ) { const f = v.f, w = t => Math.tan(Math.PI * t / 2); items.push({ ...base, type: 'param', fx: t => toC(f(w(t))).re, fy: t => toC(f(w(t))).im, trange: [-0.9995, 0.9995], sub: 0 }); res.graph = true; res.domain = 'ω'; return true; }
   return false;
 }
 function classify3D(row, res, items, env) {
@@ -1458,12 +1897,13 @@ function classify3D(row, res, items, env) {
     if (L.length && L.every(p => p instanceof Pt)) { add({ type: '3d', g: { type: 'points', pts: L.map(p => [p.x, p.y, p.z || 0]) } }); res.point = true; return true; }
     if (L.length && L.every(p => p instanceof Vec)) { add({ type: '3d', g: { type: 'vectors', vecs: L.map(q => ({ from: [q.from.x, q.from.y, q.from.z || 0], to: [q.to.x, q.to.y, q.to.z || 0] })) } }); res.vector = true; return true; }
     if (L.length && L.every(isC)) { add({ type: '3d', g: { type: 'points', pts: L.map(c => [c.re, c.im, 0]) } }); res.point = true; res.value = v; return true; }
+    if (v instanceof PZ) { const pts = [...v.poles, ...v.zeros].map(toC).map(c => [c.re, c.im, 0]); if (pts.length) add({ type: '3d', g: { type: 'points', pts } }); const T = a => a.length ? a.map(cTex).join(',\\ ') : '\\text{none}'; res.sym = `\\text{poles: }${T(v.poles)}\\quad\\text{zeros: }${T(v.zeros)}`; res.symNoEq = true; res.point = true; return true; }
     if (v instanceof Xform) { const M = v.m, cols = [0, 1, 2].map(j => [0, 1, 2].map(i => M.r === 3 ? M.rows[i][j] : (i < 2 && j < 2 ? M.rows[i][j] : (i === j ? 1 : 0)))); const P = (x, y, z) => [0, 1, 2].map(i => cols[0][i] * x + cols[1][i] * y + cols[2][i] * z); const segs = []; for (const [p, q] of [[[0,0,0],[1,0,0]],[[0,0,0],[0,1,0]],[[0,0,0],[0,0,1]],[[1,0,0],[1,1,0]],[[1,0,0],[1,0,1]],[[0,1,0],[1,1,0]],[[0,1,0],[0,1,1]],[[0,0,1],[1,0,1]],[[0,0,1],[0,1,1]],[[1,1,0],[1,1,1]],[[1,0,1],[1,1,1]],[[0,1,1],[1,1,1]]]) segs.push([P(...p), P(...q)]); add({ type: '3d', g: { type: 'segments', segs } }); items.push({ ...base, type: '3d', g: { type: 'vectors', vecs: cols.map(c => ({ from: [0, 0, 0], to: c })) } }); return true; }
     return false;
   };
   if (res.kind === 'vardef') { const Rr = res.body, v = G[res.name]; if (isNumLit(Rr) && num(v)) { res.slider = { name: res.name, value: numLitVal(Rr), lit: '' }; return; } if (val3(v)) return; res.value = v; return; }
   const cplx = w => { add({ type: '3d', g: { type: 'surface', axis: 'z', w } }); res.complexFn = true; };
-  if (res.kind === 'fndef' && res.params.length === 1 && res.params[0] === 'z' && E.complex) { const f = UF[res.name]; if (f) cplx((x, y) => f(S, [C(x, y)])); return; }
+  if (res.kind === 'fndef' && res.params.length === 1 && (res.params[0] === 'z' || res.params[0] === 's') && E.complex) { const f = UF[res.name]; if (f) cplx((x, y) => f(S, [C(x, y)])); return; }
   if (res.kind === 'fndef') { const f = UF[res.name]; if (!f) return; const p = res.params; if (p.length === 2 && p[0] === 'x' && p[1] === 'y') add({ type: '3d', g: { type: 'surface', axis: 'z', f: (x, y) => { const v = f(S, [x, y]); return num(v) ? v : NaN; } } }); return; }
   if (res.kind === 'reg') return;
   const num3 = (f) => (...xs) => { const v = f(...xs); return num(v) ? v : NaN; };
@@ -1562,7 +2002,7 @@ function symbolicTransform(node, varDefs) {
   return { ast: r, indefinite, unresolved };
 }
 const UNRESOLVED_T = new Set(['sum', 'integral', 'lim', 'deriv', 'nd', 'index', 'list', 'range', 'tuple', 'method', 'member', 'pw']);
-function fullyResolved(n) { let ok = true; const w = m => { if (!m || typeof m !== 'object' || !ok) return; if (UNRESOLVED_T.has(m.t) || (m.t === 'fn' && !FN[m.n] && m.n !== 'zeta')) ok = false; children(m).forEach(w); }; w(n); return ok; }
+function fullyResolved(n) { let ok = true; const w = m => { if (!m || typeof m !== 'object' || !ok) return; if (UNRESOLVED_T.has(m.t) || (m.t === 'fn' && !FN[m.n] && m.n !== 'zeta') || (m.t === 'fn' && XF[m.n]) || m.t === 'fref') ok = false; children(m).forEach(w); }; w(n); return ok; }
 function rowExpr(res) {
   let node = res.kind === 'fndef' || res.kind === 'vardef' ? res.body : res.ast;
   if (!node || res.kind === 'reg') return null;
@@ -1585,7 +2025,7 @@ function exactOf(res, varDefs, value) {
         S.x = S.y = NaN; const v2 = compile(t.ast)(S, []);
         if (num(v2) && Math.abs(v2 - value) <= 1e-9 * Math.max(1, Math.abs(value))) {
           const lx = E.cas.toLatex(t.ast);
-          if (lx && !/\\(sum|int|lim)/.test(lx)) { if (!/\\(sin|cos|tan|sec|csc|cot|arc|operatorname)/.test(lx)) return prettySum(lx); const en = E.cas.exactNumber(value); return prettySum(en || lx); }
+          if (lx && !/\\(sum|int|lim)/.test(lx) && !/operatorname\{(cis|real|imag|arg|conj|phasor)/.test(lx)) { if (!/\\(sin|cos|tan|sec|csc|cot|arc|operatorname)/.test(lx)) return prettySum(lx); const en = E.cas.exactNumber(value); return prettySum(en || lx); }
         }
       }
     } catch (e) { }

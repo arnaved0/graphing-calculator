@@ -7,6 +7,8 @@ A Desmos-style graphing calculator built from scratch. It runs in the browser, w
 
 ## Features
 
+**New in v2.3:** signals & systems for electrical engineering — unit step `u(t)`, `rect`, `tri`, `sinc`, `ramp`, `square`, `sawtooth`, `triangle`; `j` as the imaginary unit, `cis(θ)` and `phasor(V)` arrows; `x(t)=…` signals and `x(n)=…` stem plots; `fourier(x, ω)`, `ifourier(X, t)`, `conv(f, g, t)` and `fft`/`ifft` of lists; `laplace(f, s)` with an exact F(s) (polynomials, exponentials, sin/cos/sinh/cosh, steps, ramps, rect, tri and time shifts) drawn over the s-plane in 2D and 3D; `polezero(H)`, `poles(H)`, `zeros(H)`, `bodemag(H, ω)`, `bodephase(H, ω)` and `nyquist(H)`. Eight new examples cover each of these.
+
 **New in v2.2:** complex functions in 3D — f(z) is drawn over the complex plane (x = Re z, y = Im z) with height |f|, Re f, Im f or arg f, coloured by phase.
 
 **New in v2.1:** full CAS behaviour — letters you haven't defined give algebraic answers (f(a+b) → a²+2ab+b²+3a+3b), closed-form sums (Σ1/n⁴ = π⁴/90, Σ1/n³ = ζ(3), Faulhaber sums to N, telescoping and geometric series), exact definite integrals and limits, exact complex results (√−9+√12 = 2√3+3i), and typing shortcuts sqrt → √, inf → ∞, -> → →.

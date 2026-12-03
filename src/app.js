@@ -286,15 +286,15 @@ function draw() {
     it.paths = null; it.segs = null; it.ipaths = null;
     try {
       if (it.type === 'fx') {
-        const showIm = it.row.showIm && it.fim;
+        const showIm = (it.row.showIm || it.cplx) && it.fim;
         it.paths = sampleExplicit(showIm ? it.fre : it.f, x0, x1, Math.ceil(W * 1.2), V.ky).map(p => { for (let i = 0; i < p.length; i += 2) { p[i] = sx(p[i]); p[i + 1] = CL(sy(p[i + 1])); } return p; });
         if (showIm) it.ipaths = sampleExplicit(it.fim, x0, x1, Math.ceil(W * 1.2), V.ky).map(p => { for (let i = 0; i < p.length; i += 2) { p[i] = sx(p[i]); p[i + 1] = CL(sy(p[i + 1])); } return p; });
       }
       else if (it.type === 'fy') it.paths = sampleExplicit(it.f, y0, y1, Math.ceil(H * 1.2), V.kx).map(p => { for (let i = 0; i < p.length; i += 2) { const u = p[i]; p[i] = CL(sx(p[i + 1])); p[i + 1] = sy(u); } return p; });
       else if (it.type === 'param' || it.type === 'polar') {
         const r = it.row, isP = it.type === 'polar';
-        const t0 = r.tmin ?? 0, t1 = r.tmax ?? (isP ? 12 * Math.PI : 1);
-        const n = isP ? Math.min(20000, Math.max(3000, Math.ceil(Math.abs(t1 - t0) * 300))) : 3000;
+        const t0 = it.trange ? it.trange[0] : r.tmin ?? 0, t1 = it.trange ? it.trange[1] : r.tmax ?? (isP ? 12 * Math.PI : 1);
+        const n = isP ? Math.min(20000, Math.max(3000, Math.ceil(Math.abs(t1 - t0) * 300))) : it.trange ? 12000 : 3000;
         const fx = isP ? th => it.f(th / E.ANG) * Math.cos(th) : it.fx, fy = isP ? th => it.f(th / E.ANG) * Math.sin(th) : it.fy;
         it.paths = sampleCurve(fx, fy, t0, t1, n).map(p => { for (let i = 0; i < p.length; i += 2) { p[i] = CL(sx(p[i])); p[i + 1] = CL(sy(p[i + 1])); } return p; });
       }
@@ -362,6 +362,24 @@ function draw() {
       const X = sx(p.x), Y = sy(p.y); if (X < -20 || X > W + 20 || Y < -20 || Y > H + 20) continue;
       drawPoint(X, Y, st, it.id === selectedId, drag);
       if (st.label || (trace && trace.item === it && trace.pt === p)) labelAt(X, Y, st.label && st.ltext ? st.ltext : `(${fmtC(p.x)}, ${fmtC(p.y)})`);
+    }
+  }
+  for (const it of vis) {
+    const st = styleOf(it);
+    if (it.type === 'stem' || (it.type === 'points' && it.row.stems)) {
+      const pts = [];
+      if (it.type === 'stem') { const a = Math.ceil(x0), b = Math.floor(x1); if (b - a <= 4000) for (let n = a; n <= b; n++) { const y = it.f(n); if (Number.isFinite(y)) pts.push({ x: n, y }); } }
+      else for (const p of it.pts) if (isFinite(p.x) && isFinite(p.y)) pts.push(p);
+      const y0p = CL(sy(0)), r = Math.max(2, Math.min((st.psz || 9) / 2, 0.35 * V.kx)) * PJ;
+      ctx.setLineDash([]); ctx.strokeStyle = hexA(st.color, st.lop ?? 1); ctx.lineWidth = Math.max(1.5, Math.min(st.lw, 0.25 * V.kx + 1)) * PJ; ctx.beginPath();
+      for (const p of pts) { const X = sx(p.x); if (X < -10 || X > W + 10) continue; ctx.moveTo(X, y0p); ctx.lineTo(X, CL(sy(p.y))); }
+      ctx.stroke();
+      if (it.type === 'stem' && st.points !== false) for (const p of pts) { const X = sx(p.x), Y = sy(p.y); if (X < -10 || X > W + 10 || Y < -10 || Y > H + 10) continue; drawPoint(X, Y, { ...st, psz: r * 2 / PJ }, it.id === selectedId); }
+    }
+    if (it.type === 'pz') {
+      const r = 7 * PJ; ctx.setLineDash([]); ctx.lineWidth = 2.5 * PJ; ctx.strokeStyle = st.color; ctx.lineCap = 'round';
+      for (const p of it.poles) { const X = sx(p.re), Y = sy(p.im); ctx.beginPath(); ctx.moveTo(X - r, Y - r); ctx.lineTo(X + r, Y + r); ctx.moveTo(X + r, Y - r); ctx.lineTo(X - r, Y + r); ctx.stroke(); if (st.label) labelAt(X, Y, fmtZ(p.re, p.im)); }
+      for (const p of it.zeros) { const X = sx(p.re), Y = sy(p.im); ctx.fillStyle = PAL().bg; ctx.beginPath(); ctx.arc(X, Y, r, 0, 7); ctx.fill(); ctx.stroke(); if (st.label) labelAt(X, Y, fmtZ(p.re, p.im)); }
     }
   }
   pois = computePOIs(vis);
@@ -786,7 +804,7 @@ function glyphFor(r, res) {
   if (its.some(i => i.type === 'xform')) return 'xform';
   if (its.some(i => i.type === 'vectors' || (i.type === '3d' && i.g.type === 'vectors'))) return 'vector';
   if (its.some(i => i.type === '3d' && ['surface', 'paramSurface', 'implicit'].includes(i.g.type))) return 'surface';
-  if (res.point || its.some(i => i.type === 'points' || (i.type === '3d' && i.g.type === 'points'))) return 'point';
+  if (res.point || its.some(i => i.type === 'points' || i.type === 'stem' || i.type === 'pz' || (i.type === '3d' && i.g.type === 'points'))) return 'point';
   if (its.some(i => i.type === 'ineq' || i.type === 'poly' || ((i.type === 'fx' || i.type === 'fy') && i.op !== '='))) return 'fill';
   return 'curve';
 }
@@ -845,6 +863,7 @@ function updateRow(r) {
   else if (kind === 'sym') {
     if (!ex.firstChild) ex.innerHTML = `<div class="valrow"><span class="eq">=</span><span class="val sym"><span></span></span></div><div class="sugg free" hidden></div>`;
     const box = ex.querySelector('.val'); if (box.dataset.k !== res.sym) { box.dataset.k = res.sym; MQ.StaticMath(box.firstChild).latex(res.sym); }
+    ex.querySelector('.eq').hidden = !!res.symNoEq;
     const sg = ex.querySelector('.sugg.free'), miss = res.symFree && res.missing ? res.missing : [];
     if (sg.dataset.m !== miss.join(',')) {
       sg.dataset.m = miss.join(','); sg.hidden = !miss.length;
@@ -931,7 +950,7 @@ function openStyle(anchor, tgt) {
   const { row, col } = tgt, o = col != null ? row.cols[col] : row, res = results.get(row.id) || {};
   const its = items.filter(i => i.id === row.id);
   const is3 = state.mode === '3d';
-  const isPt = col != null || res.point || its.some(i => i.type === 'points');
+  const isPt = col != null || res.point || its.some(i => i.type === 'points' || i.type === 'stem' || i.type === 'pz');
   const isFill = its.some(i => i.type === 'ineq' || i.type === 'poly' || ((i.type === 'fx' || i.type === 'fy') && i.op !== '='));
   const isSurf = its.some(i => i.type === '3d' && ['surface', 'paramSurface', 'implicit'].includes(i.g.type));
   const hasLines = !isPt || col != null;
@@ -950,6 +969,7 @@ function openStyle(anchor, tgt) {
   if (isFill) h += `<div class="sec"><div class="sh"><span>Fill</span></div><div class="rowi"><label class="ni" title="Fill opacity"><svg width="16" height="16"><rect x="2" y="2" width="12" height="12" fill="#aaa"/></svg><input data-n="op" value="${o.op}" aria-label="Fill opacity"></label></div></div>`;
   if (isSurf) h += `<div class="sec"><div class="sh"><span>Surface</span></div><div class="rowi"><label class="ni" title="Opacity"><svg width="16" height="16"><rect x="2" y="2" width="12" height="12" fill="#aaa"/></svg><input data-n="op3" value="${o.op3 ?? 1}" aria-label="Surface opacity"></label></div></div>`;
   if (!is3 && col == null && its.some(i => i.type === 'fx' && i.fim) && state.set.complex) h += `<div class="sec">${tog('showIm', !!o.showIm, 'Real &amp; imaginary parts')}</div>`;
+  if (isPt && col == null && !is3 && its.some(i => i.type === 'points')) h += `<div class="sec">${tog('stems', !!o.stems, 'Stems (lines to the axis)')}</div>`;
   if (isPt && col == null && !is3) h += `<div class="sec">${tog('label', !!o.label, 'Label')}<input class="lt" data-t="ltext" placeholder="(x, y) by default" value="${esc(o.ltext || '')}" ${o.label ? '' : 'hidden'}></div>`;
   h += `<div class="sw">${SWATCHES.map(c => `<button data-c="${c}" class="${c === o.color ? 'on' : ''}" style="background:${c}" aria-label="Colour ${c}"></button>`).join('')}</div>`;
   stylem.innerHTML = h; stylem.hidden = false;
@@ -997,6 +1017,7 @@ function renderKeypad() {
       'LIST OPERATIONS': ['[1...n]', 'sort', 'shuffle', 'unique', 'join', 'random'],
       'LINEAR ALGEBRA': ['matrix', 'det', 'inv', 'transpose', 'rref', 'trace', 'rank', 'eigenvalues', 'identity', 'dot', 'cross', 'norm', 'unit', 'proj', 'angle', 'vector', 'transform'],
       'COMPLEX': ['i', 'real', 'imag', 'conj', 'arg', 'abs'],
+      'SIGNALS & SYSTEMS': ['u(t)', 'rect', 'tri', 'sinc', 'ramp', 'square', 'sawtooth', 'triangle', 'j', 'cis', 'phasor', 'fourier', 'ifourier', 'laplace', 'conv', 'fft', 'ifft', 'polezero', 'poles', 'zeros', 'bodemag', 'bodephase', 'nyquist'],
       'DISTRIBUTIONS': ['normaldist', 'tdist', 'binomialdist', 'poissondist', 'uniformdist', 'pdf', 'cdf'],
       'HYPERBOLIC': ['sinh', 'cosh', 'tanh', 'csch', 'sech', 'coth'],
       'NUMBER THEORY': ['lcm', 'gcd', 'mod', 'floor', 'ceil', 'round', 'sign', 'ⁿ√', 'n!', 'nCr', 'nPr'], 'GEOMETRY': ['polygon', 'distance', 'midpoint'], 'REGRESSION': ['~'],
@@ -1017,7 +1038,7 @@ function keyAct(a) {
   else if (a.startsWith('fn:')) {
     const f = a.slice(3);
     const map = { 'd/dx': () => mf.write('\\frac{d}{dx}'), 'dⁿ/dxⁿ': () => mf.write('\\frac{d^{n}}{dx^{n}}'), "f′": () => mf.typedText("f'("), '∫': () => mf.cmd('\\int'), '∫ (indef)': () => { mf.cmd('\\int'); mf.keystroke('Right'); mf.keystroke('Right'); }, 'Σ': () => mf.cmd('\\sum'), 'Π': () => mf.cmd('\\prod'),
-      'lim': () => mf.write('\\operatorname{lim}_{x\\to\\infty}'), 'logₐ': () => { mf.write('\\log_{ }'); mf.keystroke('Left'); }, '[1...n]': () => { mf.typedText('['); mf.typedText('1...'); }, 'ⁿ√': () => mf.cmd('\\nthroot'), 'n!': () => mf.typedText('!'), '~': () => mf.cmd('\\sim'),
+      'lim': () => mf.write('\\operatorname{lim}_{x\\to\\infty}'), 'u(t)': () => mf.typedText('u('), 'j': () => mf.typedText('j'), 'i': () => mf.typedText('i'), 'logₐ': () => { mf.write('\\log_{ }'); mf.keystroke('Left'); }, '[1...n]': () => { mf.typedText('['); mf.typedText('1...'); }, 'ⁿ√': () => mf.cmd('\\nthroot'), 'n!': () => mf.typedText('!'), '~': () => mf.cmd('\\sim'),
       'pdf': () => mf.typedText('.pdf('), 'cdf': () => mf.typedText('.cdf('), 'i': () => mf.typedText('i'), 'matrix': () => mf.typedText('[[1,0],[0,1]]'), 'abs': () => mf.typedText('|'),
       'sin⁻¹': () => fn('arcsin'), 'cos⁻¹': () => fn('arccos'), 'tan⁻¹': () => fn('arctan'), 'csc⁻¹': () => fn('arccsc'), 'sec⁻¹': () => fn('arcsec'), 'cot⁻¹': () => fn('arccot') };
     if (map[f]) map[f](); else fn(f);
@@ -1210,12 +1231,21 @@ const EXAMPLES = [
   { name: '3D: surfaces & vectors', mode: '3d', rows: ['z=\\sin\\left(x\\right)\\cos\\left(y\\right)', 'x^2+y^2+z^2=9', '\\operatorname{vector}\\left(\\left(0,0,0\\right),\\left(3,2,4\\right)\\right)', '\\left(\\cos\\left(4\\pi t\\right),\\sin\\left(4\\pi t\\right),6t-3\\right)'] },
   { name: '3D: complex functions', mode: '3d', rows: ['f\\left(z\\right)=\\frac{z^3-1}{z}'] },
   { name: '3D: spherical & cylindrical', mode: '3d', rows: ['\\rho=2+\\frac{1}{2}\\sin\\left(4\\theta\\right)\\sin\\left(3\\phi\\right)', 'r=1+\\frac{\\cos\\left(3z\\right)}{3}', 'x+y+2z=6'] },
+  { name: 'Signals: Fourier transform', view: [-12, 12, -1.2, 2.8], rows: ['"A rectangular pulse of width w and its Fourier transform X(ω) (a sinc). Drag w: a narrower pulse has a wider spectrum.', 'x\\left(t\\right)=\\operatorname{rect}\\left(\\frac{t}{w}\\right)', 'w=2', 'X\\left(\\omega\\right)=\\operatorname{fourier}\\left(x,\\omega\\right)', '\\operatorname{fourier}\\left(x,0\\right)'] },
+  { name: 'Signals: Laplace transform & s-plane', rows: ['"F(s) is found exactly and drawn over the s-plane by domain colouring: poles are where every colour meets. Try the 3D view to see |F(s)| spike at the poles.', { l: 'f\\left(t\\right)=e^{-at}\\sin\\left(bt\\right)u\\left(t\\right)', hidden: true }, 'a=1', 'b=3', 'F\\left(s\\right)=\\operatorname{laplace}\\left(f,s\\right)', '\\operatorname{polezero}\\left(F\\right)'] },
+  { name: 'Signals: poles, zeros & Bode plot', view: [-2, 4, -40, 30], rows: ['"Bode plot of H(s) with a log frequency axis: x = log₁₀ω. Solid: gain in dB. Dashed: phase in degrees ÷ 10. Move the zero and the damping.', { l: 'H\\left(s\\right)=\\frac{100\\left(s+c\\right)}{s^2+2\\zeta\\omega_n s+\\omega_n^2}', hidden: true }, 'c=1', '\\zeta=0.2', '\\omega_n=10', 'y=\\operatorname{bodemag}\\left(H,10^x\\right)', { l: 'y=\\frac{\\operatorname{bodephase}\\left(H,10^x\\right)}{10}', ls: 'dashed' }, { l: '\\operatorname{polezero}\\left(H\\right)', hidden: true }, { l: '\\operatorname{nyquist}\\left(H\\right)', hidden: true }] },
+  { name: 'Signals: phasors', view: [-6, 14, -4.5, 4.5], rows: ['"Phasors V and I rotate at ω₀; their real parts are the sinusoids v(t) and i(t). Press play on t₀.', { l: 'V=3\\operatorname{cis}\\left(0.6\\right)', color: '#c74440' }, { l: 'I=2\\operatorname{cis}\\left(-0.5\\right)', color: '#2d70b3' }, '\\omega_0=1', 't_0=0', { l: '\\operatorname{phasor}\\left(V\\operatorname{cis}\\left(\\omega_0t_0\\right)\\right)', color: '#c74440' }, { l: '\\operatorname{phasor}\\left(I\\operatorname{cis}\\left(\\omega_0t_0\\right)\\right)', color: '#2d70b3' }, { l: 'y=\\operatorname{real}\\left(V\\operatorname{cis}\\left(\\omega_0x\\right)\\right)\\left\\{x>0\\right\\}', color: '#c74440' }, { l: 'y=\\operatorname{real}\\left(I\\operatorname{cis}\\left(\\omega_0x\\right)\\right)\\left\\{x>0\\right\\}', color: '#2d70b3' }, '\\left(t_0,\\operatorname{real}\\left(V\\operatorname{cis}\\left(\\omega_0t_0\\right)\\right)\\right)', '\\left|V\\right|\\left|I\\right|\\cos\\left(\\arg\\left(V\\right)-\\arg\\left(I\\right)\\right)'] },
+  { name: 'Signals: complex frequency e^{st}', view: [-1, 12, -4, 4], rows: ['"s = σ + jω: σ sets the growth or decay, ω the oscillation. The signal stays inside the dashed envelope ±e^(σt). The point is s₀ in the s-plane.', '\\sigma=-0.25', '\\omega_0=3', { l: 's_0=\\sigma+j\\omega_0', label: true, color: '#fa7e19' }, 'y=\\operatorname{real}\\left(e^{s_0x}\\right)', { l: 'y=\\left[1,-1\\right]e^{\\sigma x}', ls: 'dashed' }] },
+  { name: 'Signals: discrete-time & DFT', view: [-3, 20, -1.5, 5], rows: ['"x(n) is drawn as a stem plot. The DFT of 16 samples is computed with an FFT.', 'x\\left(n\\right)=0.8^nu\\left(n\\right)', 'L=x\\left(\\left[0...15\\right]\\right)', 'X=\\operatorname{fft}\\left(L\\right)', { l: '\\left(\\left[0...15\\right],\\left|X\\right|\\right)', stems: true }] },
+  { name: 'Signals: convolution', view: [-3, 6, -0.8, 1.6], rows: ['"y = x * h for a pulse through an RC low-pass filter, h(t) = (1/R)·e^(−t/R)·u(t), with R standing for RC.', 'x\\left(t\\right)=\\operatorname{rect}\\left(t-\\frac{1}{2}\\right)', 'h\\left(t\\right)=\\frac{1}{R}e^{-\\frac{t}{R}}u\\left(t\\right)', 'R=0.5', 'y\\left(t\\right)=\\operatorname{conv}\\left(x,h,t\\right)'] },
+  { name: 'Signals: Fourier series', view: [-7, 7, -1.8, 1.8], rows: ['"Partial sums of the Fourier series of a square wave. Raise N to watch the Gibbs overshoot stay.', { l: 'y=\\operatorname{square}\\left(x\\right)', ls: 'dashed' }, 'y=\\frac{4}{\\pi}\\sum_{k=1}^{N}\\frac{\\sin\\left(\\left(2k-1\\right)x\\right)}{2k-1}', 'N=5'] },
 ];
 function loadExample(ex) {
   state.rows.forEach(r => r.playing = false); colorIdx = 0;
-  state.rows = (ex.rows || []).map(t => newExpr(t));
+  state.rows = (ex.rows || []).map(t => typeof t === 'string' ? (t.startsWith('"') ? newNote(t.slice(1)) : newExpr(t)) : newExpr(t.l, (({ l, ...o }) => o)(t)));
   if (ex.table) state.rows = [newTable([{ latex: 'x_1', cells: ['1', '2', '3', '4', '5', '6'], ...colStyle() }, { latex: 'y_1', cells: ['2.3', '4.1', '5.8', '8.4', '9.7', '12.2'], ...colStyle() }]), newExpr('y_1\\sim mx_1+b'), newExpr('y_1\\sim ae^{kx_1}')];
   const k = defaultK(); V.cx = ex.table ? 4 : 0; V.cy = ex.table ? 6 : 0; V.kx = V.ky = k;
+  if (ex.view) { const [a, b, c, d] = ex.view; V.cx = (a + b) / 2; V.cy = (c + d) / 2; V.kx = W / (b - a); V.ky = H / (d - c); }
   selectedId = null; trace = null; state.mode = ex.mode || (ex.rows && !ex.rows.length ? state.mode : '2d');
   titleEl.value = state.title = ex.rows && !ex.rows.length ? 'Untitled Graph' : ex.name;
   applyMode(); if (g3 && state.mode === '3d') { g3.setBounds({ xmin: -5, xmax: 5, ymin: -5, ymax: 5, zmin: -5, zmax: 5 }); g3.resetView(); }
@@ -1229,6 +1259,7 @@ $('#help').innerHTML = `<h3>Quick reference</h3>
 <b>Typing</b><p>^ exponent · / fraction · sqrt √ · pi π · theta θ · inf ∞ · -&gt; →<br>int ∫ (leave bounds empty for an indefinite integral) · sum Σ · prod Π<br>lim, then _ and x-&gt;a (or x-&gt;∞, x-&gt;0^+) · d/dx · f'(x) · f^(n)(x) · d^n/dx^n<br>[1...10] lists · [[1,2],[3,4]] matrices · {x&lt;0: −x, x} piecewise<br>y₁ ~ mx₁ + b regression · " starts a note</p>
 <b>Results</b><p>Answers are exact whenever possible (sums, integrals, limits, derivatives at a point): click the a/b circle beside a number to switch decimal, fraction and exact form. Derivatives, indefinite integrals and simplify/expand/factor show their formula. Letters you have not defined give an answer in terms of them, e.g. f(a+b), and sliders are still offered.</p>
 <b>Complex</b><p>Complex Mode (wrench) gives sqrt(−4) = 2i. A function of z, like f(z)=z²−1, is drawn by domain colouring; pick Phase, |f|, Re, Im or Grid map under it. Shift-click the graph to read f(z).</p>
+<b>Signals &amp; systems</b><p>u(t) step, rect, tri, sinc, ramp, square, sawtooth, triangle · j = √−1, cis(θ), phasor(V) · x(t)=… plots a signal, x(n)=… a stem plot · fourier(x, ω), ifourier(X, t), conv(f, g, t), fft(L), ifft(L) · laplace(f, s) gives F(s) exactly when it can; F(s) is drawn over the s-plane (and in 3D) · polezero(H), poles(H), zeros(H), bodemag(H, ω) in dB, bodephase(H, ω) in degrees (use 10^x for a log axis), nyquist(H). The first argument is a function name or an expression in t (or s).</p>
 <b>Linear algebra</b><p>det, inv, A^T, rref, trace, rank, eigenvalues, dot, cross, norm, proj, vector(P,Q), transform(A)</p>
 <b>3D</b><p>Switch with 2D/3D at the top. Complex functions such as f(z)=z²−1 are drawn over the Re/Im plane, height |f| (or Re f, Im f, arg f) and coloured by phase. z=f(x,y), implicit F(x,y,z)=0, (x(t),y(t),z(t)), (x(u,v),y(u,v),z(u,v)), ρ=f(θ,φ), r=f(θ,z), z=f(r,θ). Drag to rotate, shift-drag to pan.</p>
 <b>Editing</b><p>Select text and type ( or ) to wrap it · Enter new row · ↑↓ move rows · drag the number to reorder · gear = edit list · Ctrl+Z/Y · Ctrl+S/O</p>`;
