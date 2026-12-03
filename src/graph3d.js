@@ -262,9 +262,10 @@ class Graph3D {
       ticks(b.zmin, b.zmax, sz, (v, t) => lab(t, [xAx, yAx, v], 'nz'));
     }
     if (st.labels && st.axes) {
-      lab('x', [b.xmax + (b.xmax - b.xmin) * 0.07, yAx, z0], 'ax');
-      lab('y', [xAx, b.ymax + (b.ymax - b.ymin) * 0.07, z0], 'ax');
-      lab('z', [xAx, yAx, b.zmax + (b.zmax - b.zmin) * 0.07], 'ax');
+      const AN = this.settings.axisNames || ['x', 'y', 'z'];
+      lab(AN[0], [b.xmax + (b.xmax - b.xmin) * 0.07, yAx, z0], 'ax');
+      lab(AN[1], [xAx, b.ymax + (b.ymax - b.ymin) * 0.07, z0], 'ax');
+      lab(AN[2], [xAx, yAx, b.zmax + (b.zmax - b.zmin) * 0.07], 'ax');
     }
   }
   _placeLabels() {
@@ -303,20 +304,20 @@ class Graph3D {
       if (obj) { obj.traverse(c => { c.userData.id = it.id; c.userData.color = it.color; }); this.content.add(obj); this.objs.set(it.id + ':' + this.objs.size, obj); }
     }
   }
-  _surfMat(it, back) {
+  _surfMat(it, back, vc) {
     const op = it.opacity == null ? 1 : it.opacity;
-    const col = new T.Color(it.color || '#c74440'); if (back) col.multiplyScalar(0.38);
-    return new T.MeshPhongMaterial({ color: col, shininess: back ? 10 : 34, specular: back ? 0x0a0a0a : 0x2e2e2e, side: back ? T.BackSide : T.FrontSide, transparent: op < 1, opacity: op, depthWrite: op >= 0.6, clippingPlanes: this.clip, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
+    const col = vc ? new T.Color(1, 1, 1) : new T.Color(it.color || '#c74440'); if (back) col.multiplyScalar(0.38);
+    return new T.MeshPhongMaterial({ color: col, vertexColors: !!vc, shininess: back ? 10 : 34, specular: back ? 0x0a0a0a : 0x2e2e2e, side: back ? T.BackSide : T.FrontSide, transparent: op < 1, opacity: op, depthWrite: op >= 0.6, clippingPlanes: this.clip, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
   }
-  _twoSided(geo, it) {
+  _twoSided(geo, it, vc) {
     const grp = new T.Group();
-    const f = new T.Mesh(geo, this._surfMat(it, false)); f.userData.pick = true;
-    const b = new T.Mesh(geo, this._surfMat(it, true)); b.userData.pick = true;
+    const f = new T.Mesh(geo, this._surfMat(it, false, vc)); f.userData.pick = true;
+    const b = new T.Mesh(geo, this._surfMat(it, true, vc)); b.userData.pick = true;
     grp.add(b, f); return grp;
   }
   _meshLineMat(it) { const col = new T.Color(it.color || '#c74440').multiplyScalar(0.45); return this._lineMat(col, it.selected ? 0.55 : 0.28); }
   // grid of world points P[i][j] (or null) -> mesh with optional mesh lines
-  _gridMesh(it, P, nu, nv, lines, orient) {
+  _gridMesh(it, P, nu, nv, lines, orient, cols) {
     const pos = new Float32Array((nu + 1) * (nv + 1) * 3), idx = [], ok = new Uint8Array((nu + 1) * (nv + 1));
     for (let i = 0; i <= nu; i++) for (let j = 0; j <= nv; j++) {
       const k = i * (nv + 1) + j, p = P[k];
@@ -342,7 +343,8 @@ class Graph3D {
     }
     const g = new T.BufferGeometry();
     g.setAttribute('position', new T.BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals();
-    const grp = this._twoSided(g, it);
+    if (cols) g.setAttribute('color', new T.BufferAttribute(cols, 3));
+    const grp = this._twoSided(g, it, !!cols);
     if (this.settings.mesh && lines) {
       const v = [], step = Math.max(1, Math.round(nu / 16)), stepv = Math.max(1, Math.round(nv / 16));
       const seg = (k1, k2) => { if (ok[k1] && ok[k2] && !(far(k1) || far(k2))) v.push(pos[3 * k1], pos[3 * k1 + 1], pos[3 * k1 + 2], pos[3 * k2], pos[3 * k2 + 1], pos[3 * k2 + 2]); };
@@ -356,18 +358,19 @@ class Graph3D {
     const b = this.bounds, ax = it.axis || 'z', n = it.res || 96;
     const [ar, br] = ax === 'z' ? [[b.xmin, b.xmax], [b.ymin, b.ymax]] : ax === 'x' ? [[b.ymin, b.ymax], [b.zmin, b.zmax]] : [[b.xmin, b.xmax], [b.zmin, b.zmax]];
     const [cr] = ax === 'z' ? [[b.zmin, b.zmax]] : ax === 'x' ? [[b.xmin, b.xmax]] : [[b.ymin, b.ymax]];
-    const span = cr[1] - cr[0], P = new Array((n + 1) * (n + 1));
+    const span = cr[1] - cr[0], P = new Array((n + 1) * (n + 1)), cols = it.colorFn ? new Float32Array((n + 1) * (n + 1) * 3) : null;
     for (let i = 0; i <= n; i++) {
       const a = ar[0] + (ar[1] - ar[0]) * i / n;
       for (let j = 0; j <= n; j++) {
         const c = br[0] + (br[1] - br[0]) * j / n;
         let v = it.f(a, c);
         if (!fin(v)) { P[i * (n + 1) + j] = null; continue; }
+        if (cols) { const rgb = it.colorFn(a, c), k = 3 * (i * (n + 1) + j); cols[k] = rgb[0]; cols[k + 1] = rgb[1]; cols[k + 2] = rgb[2]; }
         v = Math.max(cr[0] - 20 * span, Math.min(cr[1] + 20 * span, v));
         P[i * (n + 1) + j] = ax === 'z' ? this.toWorld(a, c, v) : ax === 'x' ? this.toWorld(v, a, c) : this.toWorld(a, v, c);
       }
     }
-    return this._gridMesh(it, P, n, n, true);
+    return this._gridMesh(it, P, n, n, true, false, cols);
   }
   _surfaceParam(it) {
     const nu = it.nu || 90, nv = it.nv || 90, [u0, u1] = it.u || [0, 1], [v0, v1] = it.v || [0, 1], P = new Array((nu + 1) * (nv + 1));

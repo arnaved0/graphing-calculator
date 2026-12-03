@@ -525,10 +525,24 @@ function draw3D() {
   let k = 0;
   const list = items.filter(it => it.type === '3d' && it.row).map(it => {
     const r = it.row, gi = { ...it.g };
+    if (gi.w) {
+      const mode = r.cview || 'domain', w = gi.w; let lx = NaN, ly = NaN, lre = NaN, lim = NaN;
+      const ev = (x, y) => { if (x !== lx || y !== ly) { const v = w(x, y); lx = x; ly = y; lre = typeof v === 'number' ? v : E.isC(v) ? v.re : NaN; lim = typeof v === 'number' ? 0 : E.isC(v) ? v.im : NaN; } };
+      gi.f = (x, y) => { ev(x, y); return mode === 'real' ? lre : mode === 'imag' ? lim : mode === 'phase' ? Math.atan2(lim, lre) : Math.hypot(lre, lim); };
+      gi.colorFn = (x, y) => {
+        ev(x, y); const h = (Math.atan2(lim, lre) / (2 * Math.PI) + 1) % 1, m = Math.hypot(lre, lim), band = Math.log2(m || 1e-300) - Math.floor(Math.log2(m || 1e-300));
+        const rgb = hsl2rgb(h, 0.85, mode === 'phase' ? 0.5 : 0.42 + 0.16 * band); return [rgb[0] / 255, rgb[1] / 255, rgb[2] / 255];
+      };
+      delete gi.w;
+    }
     if (gi.cyl) gi.v = [b.zmin, b.zmax];
     if (gi.type === 'paramSurface' && gi.u && gi.u[0] === 0 && gi.u[1] === 10 && !gi.cyl) gi.u = [0, Math.max(Math.abs(b.xmin), Math.abs(b.xmax), Math.abs(b.ymin), Math.abs(b.ymax)) * 1.5];
     return { ...gi, id: it.id + '_' + (k++), color: r.color, opacity: r.op3 ?? 1, hidden: r.hidden, lw: r.lw, size: r.psz, selected: it.id === selectedId };
   });
+  // complex surfaces: label the floor axes Re and Im (and the height by the chosen view)
+  const cx = items.find(it => it.type === '3d' && it.g.w && it.row && !it.row.hidden);
+  const names = cx ? ['Re', 'Im', { domain: '|f|', modulus: '|f|', grid: '|f|', real: 'Re f', imag: 'Im f', phase: 'arg f' }[cx.row.cview || 'domain']] : ['x', 'y', 'z'];
+  if (String(g.settings.axisNames || ['x', 'y', 'z']) !== String(names)) g.setSettings({ axisNames: names });
   g.setItems(list); g.invalidate();
   $('#home').hidden = false;
 }
@@ -824,7 +838,8 @@ function updateRow(r) {
   else if (kind === 'slider') sliderUI(r, res, ex);
   else if (kind === 'dom') domainUI(r, res, ex);
   if (res.complexFn && !res.error) {
-    if (!ex.querySelector('.cview')) { const d = document.createElement('div'); d.className = 'cview'; d.innerHTML = [['domain', 'Domain coloring'], ['phase', 'Phase'], ['modulus', 'Modulus'], ['real', 'Real'], ['imag', 'Imaginary'], ['grid', 'Grid map']].map(([k, l]) => `<button data-k="${k}">${l}</button>`).join(''); ex.appendChild(d); d.querySelectorAll('button').forEach(b => b.onclick = () => { r.cview = b.dataset.k; updateRow(r); requestDraw(); commit(); }); }
+    if (ex.querySelector('.cview') && ex.querySelector('.cview').dataset.m !== state.mode) ex.querySelector('.cview').remove();
+    if (!ex.querySelector('.cview')) { const d = document.createElement('div'); d.className = 'cview'; d.dataset.m = state.mode; d.innerHTML = (state.mode === '3d' ? [['domain', 'Height |f|'], ['real', 'Height Re f'], ['imag', 'Height Im f'], ['phase', 'Height arg f']] : [['domain', 'Domain coloring'], ['phase', 'Phase'], ['modulus', 'Modulus'], ['real', 'Real'], ['imag', 'Imaginary'], ['grid', 'Grid map']]).map(([k, l]) => `<button data-k="${k}">${l}</button>`).join(''); ex.appendChild(d); d.querySelectorAll('button').forEach(b => b.onclick = () => { r.cview = b.dataset.k; updateRow(r); requestDraw(); commit(); }); }
     ex.querySelectorAll('.cview button').forEach(b => b.classList.toggle('on', b.dataset.k === (r.cview || 'domain')));
   }
 }
@@ -897,7 +912,7 @@ function openStyle(anchor, tgt) {
   const L = d => `<svg width="22" height="22" viewBox="0 0 22 22"><path d="M4 18L18 4" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" ${d}/></svg>`;
   const tog = (k, on, label) => `<div class="sh"><span>${label}</span><button class="tg ${on ? 'on' : ''}" data-tg="${k}" aria-label="${label}"><i></i></button></div>`;
   let h = '';
-  if (res.complexFn) h += `<div class="sec"><div class="sh"><span>Complex view</span></div><div class="seg2">${[['domain', 'Domain'], ['phase', 'Phase'], ['modulus', '|f|'], ['real', 'Re'], ['imag', 'Im'], ['grid', 'Grid']].map(([k, l]) => `<button data-k="cview" data-v="${k}" class="${(o.cview || 'domain') === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>`;
+  if (res.complexFn) h += `<div class="sec"><div class="sh"><span>${is3 ? 'Surface height' : 'Complex view'}</span></div><div class="seg2">${(is3 ? [['domain', '|f|'], ['real', 'Re f'], ['imag', 'Im f'], ['phase', 'arg f']] : [['domain', 'Domain'], ['phase', 'Phase'], ['modulus', '|f|'], ['real', 'Re'], ['imag', 'Im'], ['grid', 'Grid']]).map(([k, l]) => `<button data-k="cview" data-v="${k}" class="${(o.cview || 'domain') === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>`;
   if (hasLines && !res.complexFn) {
     h += `<div class="sec">${tog('lines', o.lines !== false, 'Lines')}
       <div class="rowi"><label class="ni" title="Opacity"><svg width="16" height="16"><rect x="1" y="4" width="9" height="9" fill="#999"/><rect x="6" y="1" width="9" height="9" fill="#ccc" opacity=".8"/></svg><input data-n="lop" value="${o.lop ?? 1}" aria-label="Line opacity"></label>
@@ -1166,6 +1181,7 @@ const EXAMPLES = [
   { name: 'Table + regression', table: true },
   { name: 'Polar & parametric', rows: ['r=4\\cos\\left(n\\theta\\right)', 'n=3', '\\left(4\\sin\\left(6\\pi t\\right),4\\sin\\left(4\\pi t\\right)\\right)'] },
   { name: '3D: surfaces & vectors', mode: '3d', rows: ['z=\\sin\\left(x\\right)\\cos\\left(y\\right)', 'x^2+y^2+z^2=9', '\\operatorname{vector}\\left(\\left(0,0,0\\right),\\left(3,2,4\\right)\\right)', '\\left(\\cos\\left(4\\pi t\\right),\\sin\\left(4\\pi t\\right),6t-3\\right)'] },
+  { name: '3D: complex functions', mode: '3d', rows: ['f\\left(z\\right)=\\frac{z^3-1}{z}'] },
   { name: '3D: spherical & cylindrical', mode: '3d', rows: ['\\rho=2+\\frac{1}{2}\\sin\\left(4\\theta\\right)\\sin\\left(3\\phi\\right)', 'r=1+\\frac{\\cos\\left(3z\\right)}{3}', 'x+y+2z=6'] },
 ];
 function loadExample(ex) {
@@ -1187,7 +1203,7 @@ $('#help').innerHTML = `<h3>Quick reference</h3>
 <b>Results</b><p>Answers are exact whenever possible (sums, integrals, limits, derivatives at a point): click the a/b circle beside a number to switch decimal, fraction and exact form. Derivatives, indefinite integrals and simplify/expand/factor show their formula. Letters you have not defined give an answer in terms of them, e.g. f(a+b), and sliders are still offered.</p>
 <b>Complex</b><p>Complex Mode (wrench) gives sqrt(−4) = 2i. A function of z, like f(z)=z²−1, is drawn by domain colouring; pick Phase, |f|, Re, Im or Grid map under it. Shift-click the graph to read f(z).</p>
 <b>Linear algebra</b><p>det, inv, A^T, rref, trace, rank, eigenvalues, dot, cross, norm, proj, vector(P,Q), transform(A)</p>
-<b>3D</b><p>Switch with 2D/3D at the top. z=f(x,y), implicit F(x,y,z)=0, (x(t),y(t),z(t)), (x(u,v),y(u,v),z(u,v)), ρ=f(θ,φ), r=f(θ,z), z=f(r,θ). Drag to rotate, shift-drag to pan.</p>
+<b>3D</b><p>Switch with 2D/3D at the top. Complex functions such as f(z)=z²−1 are drawn over the Re/Im plane, height |f| (or Re f, Im f, arg f) and coloured by phase. z=f(x,y), implicit F(x,y,z)=0, (x(t),y(t),z(t)), (x(u,v),y(u,v),z(u,v)), ρ=f(θ,φ), r=f(θ,z), z=f(r,θ). Drag to rotate, shift-drag to pan.</p>
 <b>Editing</b><p>Select text and type ( or ) to wrap it · Enter new row · ↑↓ move rows · drag the number to reorder · gear = edit list · Ctrl+Z/Y · Ctrl+S/O</p>`;
 $('#helpBtn').onclick = () => { const h = $('#help'); h.hidden = !h.hidden; };
 

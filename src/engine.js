@@ -1462,6 +1462,8 @@ function classify3D(row, res, items, env) {
     return false;
   };
   if (res.kind === 'vardef') { const Rr = res.body, v = G[res.name]; if (isNumLit(Rr) && num(v)) { res.slider = { name: res.name, value: numLitVal(Rr), lit: '' }; return; } if (val3(v)) return; res.value = v; return; }
+  const cplx = w => { add({ type: '3d', g: { type: 'surface', axis: 'z', w } }); res.complexFn = true; };
+  if (res.kind === 'fndef' && res.params.length === 1 && res.params[0] === 'z' && E.complex) { const f = UF[res.name]; if (f) cplx((x, y) => f(S, [C(x, y)])); return; }
   if (res.kind === 'fndef') { const f = UF[res.name]; if (!f) return; const p = res.params; if (p.length === 2 && p[0] === 'x' && p[1] === 'y') add({ type: '3d', g: { type: 'surface', axis: 'z', f: (x, y) => { const v = f(S, [x, y]); return num(v) ? v : NaN; } } }); return; }
   if (res.kind === 'reg') return;
   const num3 = (f) => (...xs) => { const v = f(...xs); return num(v) ? v : NaN; };
@@ -1491,6 +1493,13 @@ function classify3D(row, res, items, env) {
       if (!env.setMissing(res, env.missingIn(a, new Set(['t'])))) return;
       const fs = a.items.map(i => compile(i));
       add({ type: '3d', g: { type: 'curve', t: [row.tmin ?? 0, row.tmax ?? 1], f: t => { S.t = t; return fs.map(f => { const q = f(S, []); return num(q) ? q : NaN; }); } } }); res.domain = 't'; return;
+    }
+  }
+  if (E.complex && a.t !== 'cmp' && a.t !== 'tuple') {
+    const u0 = used(a);
+    if (u0.has('z') && !u0.has('x') && !u0.has('y')) {
+      if (!env.setMissing(res, env.missingIn(a, new Set(['z'])))) return;
+      const f = compile(a); cplx((x, y) => { S.z = C(x, y); return f(S, []); }); return;
     }
   }
   if (!env.setMissing(res, env.missingIn(a, new Set(['x', 'y'])))) return;
