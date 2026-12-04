@@ -396,7 +396,7 @@ def('rank', [1, 1], 'l', A => isM(A) ? rref(A).rows.filter(r => r.some(v => Math
 def('eigenvalues eig', [1, 1], 'l', eigen);
 def('identity', [1, 1], 'l', n => num(n) && n >= 1 && n <= 20 ? identity(Math.round(n)) : NaN);
 def('dot', [2, 2], 'l', (a, b) => { const u = vecArr(a), v = vecArr(b); if (!u || !v || u.length !== v.length) return NaN; return u.reduce((s, x, i) => cadd(s, cmul(x, v[i])), 0); });
-def('cross', [2, 2], 'l', (a, b) => { const u = vecArr(a), v = vecArr(b); if (!u || !v) return NaN; const [a1, a2, a3 = 0] = u, [b1, b2, b3 = 0] = v; return new Pt(a2 * b3 - a3 * b2, a3 * b1 - a1 * b3, a1 * b2 - a2 * b1); });
+def('cross', [2, 2], 'l', (a, b) => { const u = vecArr(a), v = vecArr(b); if (!u || !v) return NaN; const [a1, a2, a3 = 0] = u, [b1, b2, b3 = 0] = v; const c = new Pt(a2 * b3 - a3 * b2, a3 * b1 - a1 * b3, a1 * b2 - a2 * b1); return (a instanceof Vec && b instanceof Vec) ? new Vec(new Pt(0, 0, 0), c) : c; });
 def('norm magnitude', [1, 1], 'l', a => { const u = vecArr(a); if (u) return Math.sqrt(u.reduce((s, x) => s + cabs(x) ** 2, 0)); if (isM(a)) return Math.sqrt(a.rows.flat().reduce((s, x) => s + cabs(x) ** 2, 0)); return cabs(a); });
 def('unit normalize', [1, 1], 'l', a => { const u = vecArr(a); if (!u) return NaN; const m = Math.hypot(...u); return arrPt(u.map(x => x / m)); });
 def('proj', [2, 2], 'l', (a, b) => { const u = vecArr(a), v = vecArr(b); if (!u || !v) return NaN; const k = u.reduce((s, x, i) => s + x * v[i], 0) / v.reduce((s, x) => s + x * x, 0); return arrPt(v.map(x => x * k)); });
@@ -891,7 +891,8 @@ function lex(src) {
           else push(op(d));
           break;
         }
-        case 'cdot': case 'times': case 'ast': push(op('*')); break;
+        case 'cdot': case 'ast': push(op('*')); break;
+        case 'times': push({ type: 'op', v: '*', cross: true }); break;
         case 'div': push(op('/')); break;
         case 'le': case 'leq': case 'leqslant': push(op('<=')); break;
         case 'ge': case 'geq': case 'geqslant': push(op('>=')); break;
@@ -961,7 +962,7 @@ function parseTokens(T, userFns) {
   function term() {
     let a = unary();
     for (;;) {
-      if (isOp('*') || isOp('/')) { const o = next().v; need(); a = { t: 'bin', op: o, a, b: unary() }; }
+      if (isOp('*') || isOp('/')) { const tk = next(), o = tk.v; need(); a = { t: 'bin', op: o, a, b: unary() }; if (tk.cross) a.cross = true; }
       else if (startsPrimary()) a = { t: 'bin', op: '*', imp: true, a, b: power() };
       else break;
     }
@@ -1347,7 +1348,9 @@ function compileRaw(n, ctx = mkCtx()) {
       switch (n.op) {
         case '+': return (S, A) => { const x = a(S, A), y = b(S, A); return typeof x === 'number' && typeof y === 'number' ? x + y : bc2(ADD, x, y); };
         case '-': return (S, A) => { const x = a(S, A), y = b(S, A); return typeof x === 'number' && typeof y === 'number' ? x - y : bc2(SUB, x, y); };
-        case '*': return (S, A) => { const x = a(S, A), y = b(S, A); return typeof x === 'number' && typeof y === 'number' ? x * y : bc2(MUL, x, y); };
+        case '*':
+          if (n.cross) return (S, A) => { const x = a(S, A), y = b(S, A); if (typeof x === 'number' && typeof y === 'number') return x * y; const isV = q => q instanceof Pt || q instanceof Vec; return isV(x) && isV(y) ? FN.cross.f(x, y) : bc2(MUL, x, y); }; // a × b
+          return (S, A) => { const x = a(S, A), y = b(S, A); return typeof x === 'number' && typeof y === 'number' ? x * y : bc2(MUL, x, y); };
         case '/': return (S, A) => { const x = a(S, A), y = b(S, A); return typeof x === 'number' && typeof y === 'number' ? x / y : bc2(DIV, x, y); };
         case '^':
           if (isT(n.b)) return (S, A) => { const x = a(S, A); if (isM(x) && G.T === undefined) return FN.transpose.f(x); return bc2(POW, x, b(S, A)); };
@@ -2047,7 +2050,14 @@ function classify(row, res, items, env) {
     for (let i = 0; i < n; i++) items.push({ ...base, type: 'param', fx: fxs[Math.min(i, fxs.length - 1)], fy: fys[Math.min(i, fys.length - 1)], sub: i });
     res.graph = true; res.domain = 't'; return;
   }
-  { const u0 = used(a); if (u0.has('t') && !u0.has('x') && !u0.has('z') && !u0.has('y')) { if (!env.setMissing(res, env.missingIn(a, new Set(['t'])))) return; res.sigVar = 't'; return pushFx('fx', mkF(a, 't'), '='); } }
+  { const u0 = used(a); if (u0.has('t') && !u0.has('x') && !u0.has('z') && !u0.has('y')) {
+    if (!env.setMissing(res, env.missingIn(a, new Set(['t'])))) return;
+    const f = compile(a); let pv; try { S.t = 0.37; pv = f(S, []); } catch (e) { }
+    if (pv instanceof Pt) { // vector form of a line or curve: r(t) = p + t·d
+      const P = t => { S.t = t; const q = f(S, []); return q instanceof Pt ? q : null; };
+      items.push({ ...base, type: 'param', fx: t => { const q = P(t); return q ? q.x : NaN; }, fy: t => { const q = P(t); return q ? q.y : NaN; }, sub: 0, tdef: [-10, 10] }); res.graph = true; res.domain = 't'; res.ddef = [-10, 10]; return;
+    }
+    res.sigVar = 't'; return pushFx('fx', mkF(a, 't'), '='); } }
   if (!env.setMissing(res, env.missingIn(a, new Set(['x', 'z'])))) return;
   if (used(a).has('z')) { if (used(a).has('x')) throw new PErr('Use either x (real graph) or z (complex function), not both'); const f = compile(a); items.push({ ...base, type: 'domain', f: (re, im) => { S.z = C(re, im); return f(S, []); } }); res.graph = true; res.complexFn = true; return; }
   if (used(a).has('x')) return pushFx('fx', mkF(a, 'x'), '=');
@@ -2107,6 +2117,17 @@ function classify3D(row, res, items, env) {
     const polar = uu.has('r') || uu.has('rho') || uu.has('theta') || uu.has('phi');
     add({ type: '3d', g: { type: 'implicit', g: (x, y, z) => { if (polar) sph(x, y, z); else { S.x = x; S.y = y; S.z = z; } const p = fl(S, []), q = fr(S, []); return typeof p === 'number' && typeof q === 'number' ? p - q : NaN; } } });
     return;
+  }
+  if (a.t !== 'tuple' && a.t !== 'cmp') {
+    const u0 = used(a), hasUV = u0.has('u') || u0.has('v');
+    if ((hasUV || u0.has('t')) && !u0.has('x') && !u0.has('y') && !u0.has('z')) {
+      const vars = hasUV ? new Set(['u', 'v']) : new Set(['t']);
+      if (!env.setMissing(res, env.missingIn(a, vars))) return;
+      const f = compile(a), arr = q => q instanceof Pt ? [q.x, q.y, q.z ?? 0] : [NaN, NaN, NaN];
+      if (hasUV) add({ type: '3d', g: { type: 'paramSurface', u: [row.umin ?? -10, row.umax ?? 10], v: [row.vmin ?? -10, row.vmax ?? 10], f: (uu, vv) => { S.u = uu; S.v = vv; return arr(f(S, [])); } } });
+      else add({ type: '3d', g: { type: 'curve', t: [row.tmin ?? -10, row.tmax ?? 10], f: t => { S.t = t; return arr(f(S, [])); } } });
+      res.domain = hasUV ? 'uv' : 't'; res.ddef = [-10, 10]; return;
+    }
   }
   if (a.t === 'tuple' && a.items.length === 3) {
     const u = used(a);

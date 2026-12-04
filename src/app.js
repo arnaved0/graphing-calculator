@@ -379,7 +379,7 @@ function draw() {
       else if (it.type === 'fy') it.paths = sampleExplicit(it.f, y0, y1, Math.ceil(H * dens), V.kx, false, x0 - (x1 - x0), x1 + (x1 - x0)).map(p => { for (let i = 0; i < p.length; i += 2) { const u = p[i]; p[i] = CL(sx(p[i + 1])); p[i + 1] = sy(u); } return simp(p); });
       else if (it.type === 'param' || it.type === 'polar') {
         const r = it.row, isP = it.type === 'polar';
-        const t0 = it.trange ? it.trange[0] : r.tmin ?? 0, t1 = it.trange ? it.trange[1] : r.tmax ?? (isP ? 12 * Math.PI : 1);
+        const t0 = it.trange ? it.trange[0] : r.tmin ?? (it.tdef ? it.tdef[0] : 0), t1 = it.trange ? it.trange[1] : r.tmax ?? (it.tdef ? it.tdef[1] : isP ? 12 * Math.PI : 1);
         const n = Math.round((isP ? Math.min(20000, Math.max(3000, Math.ceil(Math.abs(t1 - t0) * 300))) : it.trange ? 12000 : 3000) * (hq ? 2 : 1));
         const fx = isP ? th => it.f(th / E.ANG) * Math.cos(th) : it.fx, fy = isP ? th => it.f(th / E.ANG) * Math.sin(th) : it.fy;
         it.paths = sampleCurve(fx, fy, t0, t1, n).map(p => { for (let i = 0; i < p.length; i += 2) { p[i] = CL(sx(p[i])); p[i + 1] = CL(sy(p[i + 1])); } return simp(p); });
@@ -1022,14 +1022,14 @@ function domainUI(r, res, ex) {
   const v = res.domain;
   if (v === 'uv') {
     if (!ex.firstChild) { ex.innerHTML = `<div class="dom"><input data-k="umin"> ≤ <i>u</i> ≤ <input data-k="umax"></div><div class="dom"><input data-k="vmin"> ≤ <i>v</i> ≤ <input data-k="vmax"></div>`; bindDom(r, ex); }
-    ex.querySelectorAll('input').forEach(i => { if (document.activeElement !== i) i.value = r[i.dataset.k] != null ? fmtNum(r[i.dataset.k], 4) : (/min/.test(i.dataset.k) ? '0' : '1'); });
+    ex.querySelectorAll('input').forEach(i => { if (document.activeElement !== i) i.value = r[i.dataset.k] != null ? fmtNum(r[i.dataset.k], 4) : (/min/.test(i.dataset.k) ? String(res.ddef ? res.ddef[0] : 0) : String(res.ddef ? res.ddef[1] : 1)); });
     return;
   }
   const isP = v === 'θ';
   if (!ex.firstChild) { ex.innerHTML = `<div class="dom"><input data-k="tmin"> ≤ <i>${v}</i> ≤ <input data-k="tmax"></div>`; bindDom(r, ex); }
   const [a, b] = ex.querySelectorAll('input');
-  if (document.activeElement !== a) a.value = r.tmin != null ? fmtNum(r.tmin, 4) : '0';
-  if (document.activeElement !== b) b.value = r.tmax != null ? fmtNum(r.tmax, 4) : (isP ? '12π' : '1');
+  if (document.activeElement !== a) a.value = r.tmin != null ? fmtNum(r.tmin, 4) : String(res.ddef ? res.ddef[0] : 0);
+  if (document.activeElement !== b) b.value = r.tmax != null ? fmtNum(r.tmax, 4) : res.ddef ? String(res.ddef[1]) : (isP ? '12π' : '1');
 }
 function bindDom(r, ex) { ex.querySelectorAll('input').forEach(l => { l.setAttribute('aria-label', l.dataset.k); l.addEventListener('change', () => { const val = evalConst(l.value); r[l.dataset.k] = isFinite(val) ? val : null; refresh(); commit(); }); l.addEventListener('keydown', e => { if (e.key === 'Enter') l.blur(); }); }); }
 const fitW = inp => { inp.style.width = Math.max(40, (inp.value.length || 1) * 8.5 + 14) + 'px'; };
@@ -1416,6 +1416,7 @@ $('#help').innerHTML = `<h3>Quick reference</h3>
 <b>Results</b><p>Answers are exact whenever possible (sums, integrals, limits, derivatives at a point): click the a/b circle beside a number to switch decimal, fraction and exact form. Derivatives, indefinite integrals and simplify/expand/factor show their formula. Letters you have not defined give an answer in terms of them, e.g. f(a+b), and sliders are still offered.</p>
 <b>Complex</b><p>Complex Mode (wrench) gives sqrt(−4) = 2i. A function of z, like f(z)=z²−1, is drawn by domain colouring; pick Phase, |f|, Re, Im or Grid map under it. Shift-click the graph to read f(z).</p>
 <b>Signals &amp; systems</b><p>u(t) step, rect, tri, sinc, ramp, square, sawtooth, triangle · j = √−1, cis(θ), phasor(V) · x(t)=… plots a signal, x(n)=… a stem plot · fourier(x, ω), ifourier(X, t), conv(f, g, t), fft(L), ifft(L) · laplace(f, s) gives F(s) exactly when it can; F(s) is drawn over the s-plane (and in 3D) · polezero(H), poles(H), zeros(H), bodemag(H, ω) in dB, bodephase(H, ω) in degrees (use 10^x for a log axis), nyquist(H). The first argument is a function name or an expression in t (or s).</p>
+<b>Vectors, lines &amp; planes</b><p>Points are vectors: a = (1,2,3); tick Arrow to draw one from the origin. a + b, 2a, a·b (dot), a×b or cross(a,b), norm(a), Fa for a matrix F. Line in vector form: p + t·d (t from −10 to 10; edit the range under the row). Plane: p + u·a + v·b, or in normal form ((x,y,z) − p)·n = 0.</p>
 <b>Recursion</b><p>A function may call itself (or another function that calls it back): type f(n) = n·f(n−1) and fill in the base case box that appears under it, f(0) = 1 (+ adds more, e.g. F(0) = 0, F(1) = 1). To graph against x, give the base case as a range: f(x) = x·f(x−1) with f(x≤0) = 1 is defined for every x, so it draws a curve. Type ≤ as &lt;=. A base case can also go inside the definition: f(n) = {n=0: 1, n·f(n−1)}. Results are remembered, so F(n) = {n≤1: n, F(n−1)+F(n−2)} is fast even for F(1000). Functions of n or k are drawn as stem plots; functions of x as curves.</p>
 <b>Linear algebra</b><p>det, inv, A^T, rref, trace, rank, eigenvalues, dot, cross, norm, proj, vector(P,Q), transform(A)</p>
 <b>3D</b><p>Switch with 2D/3D at the top. Complex functions such as f(z)=z²−1 are drawn over the Re/Im plane, height |f| (or Re f, Im f, arg f) and coloured by phase. z=f(x,y), implicit F(x,y,z)=0, (x(t),y(t),z(t)), (x(u,v),y(u,v),z(u,v)), ρ=f(θ,φ), r=f(θ,z), z=f(r,θ). Drag to rotate, shift-drag to pan.</p>
