@@ -401,7 +401,7 @@ def('norm magnitude', [1, 1], 'l', a => { const u = vecArr(a); if (u) return Mat
 def('unit normalize', [1, 1], 'l', a => { const u = vecArr(a); if (!u) return NaN; const m = Math.hypot(...u); return arrPt(u.map(x => x / m)); });
 def('proj', [2, 2], 'l', (a, b) => { const u = vecArr(a), v = vecArr(b); if (!u || !v) return NaN; const k = u.reduce((s, x, i) => s + x * v[i], 0) / v.reduce((s, x) => s + x * x, 0); return arrPt(v.map(x => x * k)); });
 def('angle', [2, 2], 'l', (a, b) => { const u = vecArr(a), v = vecArr(b); if (!u || !v) return NaN; const d = u.reduce((s, x, i) => s + x * v[i], 0); return Math.acos(Math.max(-1, Math.min(1, d / (Math.hypot(...u) * Math.hypot(...v))))) / E.ANG; });
-def('vector', [1, 2], 'l', (a, b) => { if (b === undefined) { b = a; a = a instanceof Pt && a.z !== undefined ? new Pt(0, 0, 0) : new Pt(0, 0); } return bc2((p, q) => (p instanceof Pt && q instanceof Pt) ? new Vec(p, q) : NaN, a, b); });
+def('vector', [1, 2], 'l', (a, b) => { const P = v => isArr(v) && (v.length === 2 || v.length === 3) && v.every(num) ? arrPt(v) : v; a = P(a); b = P(b); if (b === undefined) { b = a; a = a instanceof Pt && a.z !== undefined ? new Pt(0, 0, 0) : new Pt(0, 0); } return bc2((p, q) => (p instanceof Pt && q instanceof Pt) ? new Vec(p, q) : NaN, a, b); });
 def('transform', [1, 1], 'l', A => isM(A) && A.r === A.c && (A.r === 2 || A.r === 3) ? new Xform(A) : NaN);
 def('simplify expand factor', [1, 1], 'l', a => a);
 def('zeta', [1, 1], 's', s => { if (s > 1 && E.cas && E.cas.zeta) { const v = E.cas.zeta(s); if (Number.isFinite(v)) return v; } const v = czeta(s); return isC(v) ? (Math.abs(v.im) < 1e-12 * Math.max(1, Math.abs(v.re)) ? v.re : NaN) : v; });
@@ -1868,6 +1868,8 @@ function analyze(rows, opts = {}) {
     if (res.error || res.empty) continue;
     try { (E.mode === '3d' ? classify3D : classify)(row, res, items, { varDefs, setMissing, missingIn, evalVar }); }
     catch (e) { res.error = e instanceof PErr ? e.message : String(e.message || e); }
+    // a vector or matrix multiplied by x (e.g. a stray x before vector(…)) can't be graphed against x
+    if (!res.error && res.kind !== 'fndef') { try { const node = rowExpr(res); if (node && used(node).has('x')) { const sv = { x: S.x, y: S.y, z: S.z }; S.x = 0.37; S.y = 0.41; S.z = 0.23; let v; try { v = compile(node)(S, []); } finally { Object.assign(S, sv); } if (v instanceof Vec || v instanceof Mat || (isArr(v) && v.some(q => q instanceof Vec))) { res.error = `This gives a ${v instanceof Mat ? 'matrix' : 'vector'} for each x, which can't be graphed. Is the x by itself a typo?`; for (let k = items.length - 1; k >= 0; k--) if (items[k].id === res.id) items.splice(k, 1); res.graph = false; } } } catch (e) { } }
     try { res.deps = [...depsOfNode(res.kind === 'fndef' ? res.body : res.ast, res.kind === 'fndef' ? new Set(res.params) : undefined)]; } catch (e) { res.deps = []; }
     if (!res.error && E.cas) {
       try { const sy = symbolicOf(res, varDefs); if (sy) res.sym = sy; } catch (e) { }
