@@ -443,6 +443,7 @@ function draw() {
     }
     ctx.setLineDash([]);
     if (it.type === 'vectors') for (const v of it.vecs) arrow(v.from.x, v.from.y, v.to.x, v.to.y, st.color, st.lw * PJ);
+    if (it.type === 'points' && it.row.arrow) for (const p of it.pts) if (isFinite(p.x) && isFinite(p.y)) arrow(0, 0, p.x, p.y, st.color, st.lw * PJ);
   }
   for (const it of vis) {
     if (it.type !== 'points' && it.type !== 'tablecol') continue;
@@ -451,7 +452,7 @@ function draw() {
     for (const p of it.pts) {
       if (!isFinite(p.x) || !isFinite(p.y)) continue;
       const X = sx(p.x), Y = sy(p.y); if (X < -20 || X > W + 20 || Y < -20 || Y > H + 20) continue;
-      drawPoint(X, Y, st, it.id === selectedId, drag);
+      if (!it.row.arrow) drawPoint(X, Y, st, it.id === selectedId, drag);
       if (st.label || (trace && trace.item === it && trace.pt === p)) labelAt(X, Y, st.label && st.ltext ? st.ltext : `(${fmtC(p.x)}, ${fmtC(p.y)})`);
     }
   }
@@ -663,8 +664,10 @@ function draw3D() {
   // lower resolution while a slider moves; the full mesh is built once it stops
   const live = interacting(), depVal = v => { const x = E.G[v]; return typeof x === 'number' ? x : JSON.stringify(x); };
   const list = items.filter(it => it.type === '3d' && it.row).map(it => {
-    const r = it.row, gi = { ...it.g }, res = results.get(it.id) || {};
-    const base = [it.id, k, r.latex, JSON.stringify(r.base || ''), (res.deps || []).map(depVal).join(','), r.tmin, r.tmax, r.umin, r.umax, r.vmin, r.vmax, r.cview, state.set.deg, state.set.complex, state.set.quality].join('|');
+    const r = it.row, res = results.get(it.id) || {};
+    let gi = { ...it.g };
+    if (gi.type === 'points' && r.arrow) gi = { type: 'vectors', vecs: gi.pts.map(p => ({ from: [0, 0, 0], to: p })) };
+    const base = [it.id, k, r.latex, JSON.stringify(r.base || ''), (res.deps || []).map(depVal).join(','), r.tmin, r.tmax, r.umin, r.umax, r.vmin, r.vmax, r.cview, state.set.deg, state.set.complex, state.set.quality, !!r.arrow].join('|');
     const heavy = gi.type === 'implicit' || gi.type === 'surface' || gi.type === 'paramSurface';
     // a new or changed surface appears at low resolution first and sharpens a moment later
     if (heavy && HQ() && !live) { if (gi.type === 'implicit') gi.res = 72; else if (gi.type === 'surface') gi.res = 144; else gi.nu = gi.nv = 130; }
@@ -987,6 +990,15 @@ function updateRow(r) {
   else if (kind === 'dom') domainUI(r, res, ex);
   { const want = res.kind === 'fndef' && !res.error && res.recursive && (!res.ownBase || (r.base && r.base.some(b => b.a || b.v)));
     let bx = ex.querySelector('.base'); if (want) baseUI(r, res, ex); else if (bx) bx.remove(); }
+  { const its = items.filter(i => i.id === r.id), hasPt = !res.error && r.type === 'expr' && its.some(i => i.type === 'points' || (i.type === '3d' && i.g.type === 'points'));
+    let pa = ex.querySelector('.ptarrow');
+    if (hasPt && !pa) {
+      pa = document.createElement('label'); pa.className = 'ptarrow'; pa.title = 'Draw as an arrow from the origin instead of a point';
+      pa.innerHTML = '<input type="checkbox" aria-label="Draw as an arrow"><span>Arrow</span>'; ex.appendChild(pa);
+      const cb = pa.querySelector('input'); cb.addEventListener('mousedown', e => e.stopPropagation());
+      cb.onchange = () => { r.arrow = cb.checked; requestDraw(); commit(); };
+    } else if (!hasPt && pa) { pa.remove(); pa = null; }
+    if (pa) pa.querySelector('input').checked = !!r.arrow; }
   if (res.complexFn && !res.error) {
     if (ex.querySelector('.cview') && ex.querySelector('.cview').dataset.m !== state.mode) ex.querySelector('.cview').remove();
     // a small dropdown in the row picks how the complex function is shown

@@ -236,3 +236,6 @@ body.reverse .cb{background:#333;border-color:#555;color:#ddd}
 #settings .qrow .seg button{white-space:nowrap;padding:6px 14px;flex:0 0 auto}
 
 #brand .logo{display:block;flex:none;width:26px;height:26px;object-fit:contain}
+
+.ptarrow{display:flex;align-items:center;justify-content:flex-end;gap:5px;margin:2px 0 0;font:12px var(--ui);color:#555;cursor:pointer;user-select:none}
+.ptarrow input{margin:0;width:13px;height:13px;accent-color:var(--blue);cursor:pointer}

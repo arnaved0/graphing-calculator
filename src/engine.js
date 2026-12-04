@@ -211,7 +211,7 @@ const MUL = (a, b) => {
   if (a instanceof Vec && b instanceof Vec) { const u = ptArr(vd(a)), v = ptArr(vd(b)); return u.length === v.length ? u.reduce((t, x, i) => t + x * v[i], 0) : NaN; } // a·b
   if (num(a) && b instanceof Vec) return new Vec(b.from, ADD0(b.from, MUL(a, vd(b))));
   if (a instanceof Vec && num(b)) return new Vec(a.from, ADD0(a.from, MUL(b, vd(a))));
-  if (a instanceof Pt && b instanceof Pt) return NaN;
+  if (a instanceof Pt && b instanceof Pt) { const u = ptArr(a), v = ptArr(b); return u.length === v.length ? u.reduce((t, x, i) => t + x * v[i], 0) : NaN; } // (a,b)·(c,d) is the dot product
   return NaN;
 };
 let NUMOP = null;
