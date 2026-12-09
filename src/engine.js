@@ -1513,12 +1513,26 @@ function compileRaw(n, ctx = mkCtx()) {
       return (S, A) => {
         const L = lo(S, A), H = hi(S, A), A2 = A ? A.slice() : [];
         return bc2((l, h) => {
-          l = Math.round(l); if (h === Infinity && isFinite(l)) { const r = infSum(k => { A2[idx] = k; const v = body(S, A2); return num(v) ? v : NaN; }, l, prod); return r; }
+          l = Math.round(l);
+          if (h === Infinity && isFinite(l)) {
+            const term = k => { A2[idx] = k; return body(S, A2); };
+            // complex terms: sum the real and imaginary parts separately (products via logs)
+            let cx = false; for (let k = l; k < l + 4; k++) { const v = term(k); if (isC(v)) { cx = true; break; } }
+            if (!cx) return infSum(k => { const v = term(k); return num(v) ? v : NaN; }, l, prod);
+            if (prod) { const lg = k => { const v = term(k); return sc(v) ? CF.ln(v) : NaN; }; const re = infSum(k => toC(lg(k)).re, l, false), im = infSum(k => toC(lg(k)).im, l, false); return cexp(C(re, im)); }
+            const re = infSum(k => { const v = term(k); return sc(v) ? toC(v).re : NaN; }, l, false), im = infSum(k => { const v = term(k); return sc(v) ? toC(v).im : NaN; }, l, false);
+            return C(re, im);
+          }
           h = Math.round(h); if (!isFinite(l) || !isFinite(h)) return NaN;
           if (h - l > 1e6) return NaN;
-          let s = prod ? 1 : 0;
-          for (let k = l; k <= h; k++) { A2[idx] = k; const v = body(S, A2); if (prod) s *= v; else s += v; }
-          return s;
+          let s = null;
+          for (let k = l; k <= h; k++) {
+            A2[idx] = k; const v = body(S, A2);
+            if (s === null) s = v;
+            else if (typeof v === 'number' && typeof s === 'number') { if (prod) s *= v; else s += v; }
+            else s = bc2(prod ? MUL : ADD, s, v); // complex numbers, points, lists
+          }
+          return s === null ? (prod ? 1 : 0) : s;
         }, L, H);
       };
     }
